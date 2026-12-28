@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Генератор STL-снежинки (Three.js)</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #1a1a2e; font-family: 'Segoe UI', Tahoma, sans-serif; color: #e0e0e0; }
+  #ui {
+    position: fixed; top: 12px; left: 12px; z-index: 10;
+    background: rgba(22, 33, 62, 0.95); border-radius: 12px; padding: 14px;
+    max-height: calc(100vh - 24px); overflow-y: auto; width: 320px;
+    box-shadow: 0 0 20px rgba(0,0,0,0.6); font-size: 13px;
+    transition: width 0.2s, padding 0.2s;
+  }
+  #ui.collapsed { width: 48px; padding: 8px; overflow: hidden; }
+  #ui.collapsed .content { display: none; }
+  #ui h2 { color: #a0d8ef; margin: 0 0 8px 0; font-size: 15px; border-bottom: 1px solid #2a3a5a; padding-bottom: 6px; }
+  #ui.collapsed h2 { display: none; }
+  #toggleBtn {
+    display: none; width: 32px; height: 32px; margin: 0 auto;
+    background: #0f3460; border: 1px solid #1a5276; border-radius: 6px;
+    color: #a0d8ef; font-size: 18px; cursor: pointer; line-height: 30px; text-align: center;
+  }
+  #ui.collapsed #toggleBtn { display: block; }
+  #collapseBtn {
+    position: absolute; top: 8px; right: 8px;
+    width: 24px; height: 24px; background: #0f3460; border: 1px solid #1a5276;
+    border-radius: 6px; color: #a0d8ef; font-size: 14px; cursor: pointer; line-height: 22px; text-align: center;
+  }
+  #ui.collapsed #collapseBtn { display: none; }
+  #ui label { display: block; margin-top: 8px; color: #b0c4de; font-size: 12px; }
+  #ui input, #ui select { width: 100%; padding: 5px 8px; margin-top: 2px; border-radius: 6px;
+    border: 1px solid #2a3a5a; background: #0f1a2e; color: #e0e0e0; font-size: 12px; box-sizing: border-box; }
+  #ui input[type="checkbox"] { width: auto; margin-right: 6px; }
+  .row { display: flex; align-items: center; margin-top: 8px; }
+  .row label { margin: 0; display: inline; }
+  #exportBtn {
+    margin-top: 12px; width: 100%; padding: 10px; font-size: 14px; font-weight: 600;
+    color: #1a1a1a; background: #00d2ff; border: none; border-radius: 6px; cursor: pointer;
+  }
+  #exportBtn:disabled { background: #555; color: #999; cursor: not-allowed; }
+  #status { margin-top: 8px; font-size: 12px; color: #a0d8ef; text-align: center; }
+  #zoomResetBtn {
+    position: fixed; top: 12px; right: 12px; z-index: 10;
+    padding: 8px 14px; font-size: 13px; font-weight: 600;
+    color: #1a1a2e; background: #a0d8ef; border: none; border-radius: 6px;
+    cursor: pointer; box-shadow: 0 0 10px rgba(0,0,0,0.5);
+  }
+  #zoomResetBtn:hover { background: #c0e8ff; }
+
+  #errorBox {
+    position: fixed; bottom: 12px; right: 12px; z-index: 20;
+    background: rgba(60, 20, 20, 0.95); border: 1px solid #a04040;
+    border-radius: 10px; box-shadow: 0 0 20px rgba(0,0,0,0.6);
+    font-size: 12px; color: #f0c0c0; max-width: 360px;
+    transition: width 0.2s, height 0.2s, padding 0.2s;
+    padding: 10px 12px;
+  }
+  #errorBox.collapsed {
+    width: 36px; height: 36px; padding: 0; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  #errorBox.collapsed .err-content { display: none; }
+  #errorBox.collapsed #errIcon { display: block; }
+  #errIcon {
+    display: none; font-size: 20px; color: #ff8080; cursor: pointer; text-align: center; line-height: 36px;
+  }
+  #errTitle {
+    font-weight: 700; color: #ff8080; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;
+  }
+  #errCollapseBtn {
+    width: 20px; height: 20px; background: rgba(0,0,0,0.3); border: 1px solid #a04040;
+    border-radius: 4px; color: #f0c0c0; font-size: 11px; cursor: pointer; line-height: 18px; text-align: center;
+  }
+  #errList { max-height: 160px; overflow-y: auto; }
+  #errList div { margin-bottom: 4px; word-break: break-all; }
+  #errorBox.hidden { display: none; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<button id="zoomResetBtn" title="Сбросить масштаб до 1:1 (1 мм = 1 мм на экране)">1:1</button>
+
+<div id="ui">
+  <button id="collapseBtn" title="Свернуть панель">◀</button>
+  <button id="toggleBtn" title="Развернуть панель">⚙</button>
+  <div class="content">
+    <h2>❄️ Снежинка — параметры</h2>
+    <label>Надпись:</label>
+    <input type="text" id="defaultText" value="СНЕГ">
+    <label>Шрифт:</label>
+    <select id="font">
+      <option value="Roboto_Regular" selected>Roboto Regular (кириллица)</option>
+      <option value="OpenSans-Regular">Open Sans Regular</option>
+      <option value="OpenSans-Bold">Open Sans Bold</option>
+      <option value="Lato-Regular">Lato Regular</option>
+      <option value="Montserrat-Regular">Montserrat Regular</option>
+      <option value="Montserrat-Bold">Montserrat Bold</option>
+      <option value="PTSans-Regular">PT Sans Regular</option>
+      <option value="PTSans-Bold">PT Sans Bold</option>
+      <option value="NotoSans-Regular">Noto Sans Regular</option>
+      <option value="Roboto-Bold">Roboto Bold</option>
+    </select>
+    <label>Количество лучей:</label>
+    <input type="number" id="rayCount" min="3" max="24" value="6" step="1">
+    <label>Направление надписи:</label>
+    <select id="direction">
+      <option value="centerToEdge">От центра к краю</option>
+      <option value="edgeToCenter" selected>От края к центру</option>
+    </select>
+    <label>Сцепление лучей:</label>
+    <select id="coupling">
+      <option value="center">В центре (звезда)</option>
+      <option value="polygon">Многоугольник</option>
+      <option value="tangent" selected>Цепочка (по кругу)</option>
+    </select>
+    <label>Отступ сцепления (мм):</label>
+    <input type="number" id="couplingGap" min="0" max="50" value="2" step="0.5">
+    <label>Диаметр снежинки (мм):</label>
+    <input type="number" id="diameter" min="20" max="500" value="110" step="1">
+    <label>Толщина снежинки (мм):</label>
+    <input type="number" id="thickness" min="1" max="20" value="2" step="0.5">
+    <label>Толщина луча (мм):</label>
+    <input type="number" id="rayWidth" min="0.5" max="30" value="1.6" step="0.1">
+    <label>Толщина надписей (мм):</label>
+    <input type="number" id="textThickness" min="0.5" max="20" value="2" step="0.5">
+    <div style="font-size:11px;color:#7a8ba0;margin-top:2px;">При включённой галочке «Толщина букв меняется с высотой» толщина букв = толщина снежинки (как у лучей). При выключенной — это значение.</div>
+    <label>Диаметр кругляшков (мм):</label>
+    <input type="number" id="endDiameter" min="0" max="40" value="2.6" step="0.2">
+    <label>Отступ текста от начала луча (мм):</label>
+    <input type="number" id="textOffset" min="0" max="50" value="7" step="0.5">
+    <label>Высота надписи в начале (мм):</label>
+    <input type="number" id="heightStart" min="1" max="50" value="16" step="0.5">
+    <label>Высота надписи в конце (мм):</label>
+    <input type="number" id="heightEnd" min="1" max="50" value="8" step="0.5">
+    <div class="row">
+      <input type="checkbox" id="thickScale" checked>
+      <label for="thickScale">Толщина букв меняется с высотой</label>
+    </div>
+    <label>Выравнивание:</label>
+    <select id="align">
+      <option value="bottom" selected>По низу</option>
+      <option value="middle">По середине</option>
+      <option value="top">По верху</option>
+    </select>
+    <label>Смещение надписи вверх/вниз (мм):</label>
+    <input type="number" id="offsetY" value="0" step="0.5">
+    <label>Диагональ экрана (дюймы):</label>
+    <input type="number" id="screenDiagonalIn" min="5" max="100" value="13.3" step="0.1">
+    <div style="font-size:11px;color:#7a8ba0;margin-top:2px;">Оценка: <span id="diagEstimate">—</span>". Можно скорректировать вручную.</div>
+    <button id="exportBtn" disabled>Скачать .STL</button>
+    <div id="status">Загрузка шрифта...</div>
+  </div>
+</div>
+
+<div id="errorBox" class="hidden">
+  <div class="err-content">
+    <div id="errTitle">
+      <span>⚠ Ошибки</span>
+      <button id="errCollapseBtn" title="Свернуть">▾</button>
+    </div>
+    <div id="errList"></div>
+  </div>
+  <div id="errIcon" title="Показать ошибки">⚠</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { FontLoader } from 'three/addons/loaders/FontLoader.js';
+import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
+import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+
+// === Окошко ошибок ===
+const errorBox = document.getElementById('errorBox');
+const errList = document.getElementById('errList');
+const errIcon = document.getElementById('errIcon');
+const errCollapseBtn = document.getElementById('errCollapseBtn');
+
+function showErrorBox() { errorBox.classList.remove('hidden'); }
+function addError(msg) {
+  showErrorBox();
+  if (errorBox.classList.contains('collapsed')) errorBox.classList.remove('collapsed');
+  const div = document.createElement('div');
+  div.textContent = '• ' + msg;
+  errList.appendChild(div);
+  errList.scrollTop = errList.scrollHeight;
+  console.error(msg);
+}
+function clearErrors() {
+  errList.innerHTML = '';
+  errorBox.classList.add('hidden');
+  errorBox.classList.remove('collapsed');
+}
+errCollapseBtn.addEventListener('click', (e) => { e.stopPropagation(); errorBox.classList.add('collapsed'); });
+errIcon.addEventListener('click', () => { errorBox.classList.remove('collapsed'); });
+errorBox.addEventListener('click', () => { if (errorBox.classList.contains('collapsed')) errorBox.classList.remove('collapsed'); });
+
+// === Сцена ===
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1a2e);
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 2000);
+camera.position.set(0, 0, -200);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio || 1);
+document.body.appendChild(renderer.domElement);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0, 0);
+const light = new THREE.DirectionalLight(0xffffff, 2.2);
+light.position.set(10, 20, -50);
+scene.add(light);
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+
+let font = null;
+const snowflakeGroup = new THREE.Group();
+scene.add(snowflakeGroup);
+const exportBtn = document.getElementById('exportBtn');
+const statusEl = document.getElementById('status');
+
+// === Шрифты ===
+// Roboto Regular — из 7dir/json-fonts (единственный кириллический там)
+const ROBOTO_URL = 'https://cdn.jsdelivr.net/gh/7dir/json-fonts@master/fonts/cyrillic/roboto/Roboto_Regular.json';
+// KIAI2021/typeface.json-FONTS: файлы лежат в batch-XX/Name.json
+// (см. fonts-catalog.json — там для каждого шрифта указаны name и batch)
+const KIAI_BASE = 'https://cdn.jsdelivr.net/gh/KIAI2021/typeface.json-FONTS@main/';
+const FALLBACK_FONT = 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/fonts/helvetiker_regular.typeface.json';
+
+// Соответствие: имя в select → (batch, имя файла)
+// Взято из fonts-catalog.json
+const FONT_PATHS = {
+  'OpenSans-Regular':   { batch: 'batch-21', name: 'OpenSans-Regular' },
+  'OpenSans-Bold':      { batch: 'batch-21', name: 'OpenSans-Bold' },
+  'Lato-Regular':       { batch: 'batch-15', name: 'Lato-Regular' },
+  'Montserrat-Regular': { batch: 'batch-16', name: 'Montserrat-Regular' },
+  'Montserrat-Bold':    { batch: 'batch-16', name: 'Montserrat-Bold' },
+  'PTSans-Regular':     { batch: 'batch-21', name: 'PTSans-Regular' },
+  'PTSans-Bold':        { batch: 'batch-21', name: 'PTSans-Bold' },
+  'NotoSans-Regular':   { batch: 'batch-20', name: 'NotoSans-Regular' },
+  'Roboto-Bold':        { batch: 'batch-23', name: 'Roboto-Bold' }
+};
+
+const fontCache = {};
+const loader = new FontLoader();
+
+function loadFontByName(name, onSuccess, onError) {
+  if (fontCache[name]) { onSuccess(fontCache[name]); return; }
+
+  let url;
+  if (name === 'Roboto_Regular') {
+    url = ROBOTO_URL;
+  } else {
+    const info = FONT_PATHS[name];
+    if (!info) { addError(`Неизвестный шрифт: ${name}`); onError(new Error('unknown font')); return; }
+    url = `${KIAI_BASE}${info.batch}/${info.name}.json`;
+  }
+
+  statusEl.textContent = `Загрузка ${name}...`;
+  loader.load(url,
+    (f) => { fontCache[name] = f; onSuccess(f); },
+    undefined,
+    () => {
+      addError(`Не найден: ${url}`);
+      statusEl.textContent = 'Резервный шрифт...';
+      loader.load(FALLBACK_FONT,
+        (f) => { fontCache[name] = f; onSuccess(f); },
+        undefined,
+        (e) => { addError('Резервный шрифт не загрузился'); onError(e); }
+      );
+    }
+  );
+}
+
+function loadDefaultFont() {
+  const name = document.getElementById('font').value;
+  statusEl.textContent = `Загрузка ${name}...`;
+  loadFontByName(name,
+    (f) => { font = f; statusEl.textContent = `Шрифт ${name} загружен`; exportBtn.disabled = false; rebuild(); },
+    () => { statusEl.textContent = 'Шрифт не загружен.'; }
+  );
+}
+loadDefaultFont();
+
+// === Сворачивание панели ===
+const uiPanel = document.getElementById('ui');
+document.getElementById('collapseBtn').addEventListener('click', () => uiPanel.classList.add('collapsed'));
+document.getElementById('toggleBtn').addEventListener('click', () => uiPanel.classList.remove('collapsed'));
+
+// === Оценка диагонали ===
+function estimateDiagonalInches() {
+  const px = Math.hypot(screen.width, screen.height);
+  const dpr = window.devicePixelRatio || 1;
+  return px / (96 * dpr);
+}
+const diagField = document.getElementById('screenDiagonalIn');
+const diagEstimateEl = document.getElementById('diagEstimate');
+const est = estimateDiagonalInches();
+diagEstimateEl.textContent = est.toFixed(1);
+if (Math.abs(parseFloat(diagField.value) - 13.3) < 0.01) diagField.value = est.toFixed(1);
+
+// === Сброс масштаба 1:1 ===
+function resetZoomTo1to1() {
+  const diagIn = Math.max(5, numVal('screenDiagonalIn', 13.3));
+  const diagMm = diagIn * 25.4;
+  const wCss = window.innerWidth, hCss = window.innerHeight;
+  const diagPx = Math.hypot(wCss, hCss);
+  const pixelSizeMm = diagMm / diagPx;
+  const visibleHeightMm = hCss * pixelSizeMm;
+  const fovRad = THREE.MathUtils.degToRad(camera.fov);
+  const dist = visibleHeightMm / (2 * Math.tan(fovRad / 2));
+  camera.position.set(0, 0, -dist);
+  camera.lookAt(0, 0, 0);
+  controls.target.set(0, 0, 0);
+  controls.update();
+  statusEl.textContent = `1:1 — 1 мм = 1 мм на экране (диагональ ${diagIn}")`;
+}
+document.getElementById('zoomResetBtn').addEventListener('click', resetZoomTo1to1);
+
+// === Утилиты ===
+function numVal(id, fallback) {
+  const el = document.getElementById(id);
+  if (!el) return fallback;
+  const v = parseFloat(el.value);
+  return isFinite(v) ? v : fallback;
+}
+function intVal(id, fallback) {
+  const el = document.getElementById(id);
+  if (!el) return fallback;
+  const v = parseInt(el.value);
+  return isFinite(v) ? v : fallback;
+}
+function getCoupling() { return document.getElementById('coupling').value; }
+function getCouplingGap() { return Math.max(0, numVal('couplingGap', 2)); }
+function getRayCount() { return Math.max(1, intVal('rayCount', 6)); }
+function getRayWidth() { return Math.max(0.5, numVal('rayWidth', 1.6)); }
+function getTextThickness() { return Math.max(0.5, numVal('textThickness', 2)); }
+function getTextOffset() { return Math.max(0, numVal('textOffset', 7)); }
+function getEndDiameter() {
+  const el = document.getElementById('endDiameter');
+  if (el && el.value.trim() !== '') return Math.max(0, parseFloat(el.value));
+  return getRayWidth() * 0.8 + 1;
+}
+function getAngle(rayCount, i) { return (i * 2 * Math.PI / rayCount) - Math.PI / 2; }
+
+function getRayGeometry(i, rayCount, diameter) {
+  const mode = getCoupling();
+  const gap = getCouplingGap();
+  const angle = getAngle(rayCount, i);
+  if (mode === 'center') {
+    const len = diameter / 2;
+    return { sx: 0, sy: 0, ex: len * Math.cos(angle), ey: len * Math.sin(angle), textAngle: angle, rayLength: len };
+  }
+  if (mode === 'polygon') {
+    const innerR = diameter * 0.08;
+    const len = diameter / 2 - innerR;
+    return { sx: innerR * Math.cos(angle), sy: innerR * Math.sin(angle), ex: (innerR + len) * Math.cos(angle), ey: (innerR + len) * Math.sin(angle), textAngle: angle, rayLength: len };
+  }
+  const innerR = diameter * 0.1;
+  const L = diameter / 2 - innerR;
+  const phi0 = -Math.PI / 2;
+  let px = innerR * Math.cos(phi0);
+  let py = innerR * Math.sin(phi0);
+  for (let k = 1; k <= i; k++) {
+    const phiPrev = phi0 + (k - 1) * 2 * Math.PI / rayCount;
+    px += gap * Math.cos(phiPrev);
+    py += gap * Math.sin(phiPrev);
+  }
+  const phi = phi0 + i * 2 * Math.PI / rayCount;
+  const ex = px + L * Math.cos(phi);
+  const ey = py + L * Math.sin(phi);
+  return { sx: px, sy: py, ex, ey, textAngle: phi, rayLength: L };
+}
+
+// === Луч ===
+function makeRayMesh(start, end, rayWidth, thickness, endRadius) {
+  const dx = end.x - start.x, dy = end.y - start.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) return null;
+  const angle = Math.atan2(dy, dx);
+  const group = new THREE.Group();
+  const box = new THREE.BoxGeometry(len, rayWidth, thickness);
+  box.translate(len / 2, 0, 0);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x00d2ff });
+  const mesh = new THREE.Mesh(box, mat);
+  mesh.rotation.z = angle;
+  mesh.position.set(start.x, start.y, 0);
+  group.add(mesh);
+  if (endRadius > 0) {
+    const cyl = new THREE.CylinderGeometry(endRadius, endRadius, thickness, 24);
+    cyl.rotateX(Math.PI / 2);
+    const cylMesh = new THREE.Mesh(cyl, mat);
+    cylMesh.position.set(end.x, end.y, 0);
+    group.add(cylMesh);
+  }
+  return group;
+}
+
+// === Текст ===
+function makeTextGeometry(chars, targetTextLen, heightStart, heightEnd, thickness, textThickness, align, thickScale) {
+  if (!chars || !font) return null;
+  const geo = new TextGeometry(chars, {
+    font: font, size: 1, depth: 1, curveSegments: 8, bevelEnabled: false
+  });
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const minX = bb.min.x, maxX = bb.max.x;
+  const minY = bb.min.y, maxY = bb.max.y;
+  const minZ = bb.min.z, maxZ = bb.max.z;
+  const width = maxX - minX, height = maxY - minY, zRange = maxZ - minZ;
+  if (width < 1e-6 || height < 1e-6 || zRange < 1e-9) return null;
+
+  const xScale = targetTextLen / width;
+  const zScale = (thickScale ? thickness : textThickness) / zRange;
+
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const t = (x - minX) / width;
+    const h = heightStart + (heightEnd - heightStart) * t;
+    pos.setX(i, (x - minX) * xScale);
+    pos.setY(i, (y - minY) * (h / height));
+    pos.setZ(i, (z - minZ) * zScale);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+
+  geo.computeBoundingBox();
+  const bb2 = geo.boundingBox;
+  if (align === 'bottom') geo.translate(0, -bb2.min.y, 0);
+  else if (align === 'top') geo.translate(0, -bb2.max.y, 0);
+  else geo.translate(0, -(bb2.min.y + bb2.max.y) / 2, 0);
+
+  geo.computeBoundingBox();
+  const bb3 = geo.boundingBox;
+  geo.translate(-(bb3.min.x + bb3.max.x) / 2, 0, -(bb3.min.z + bb3.max.z) / 2);
+  return geo;
+}
+
+// === Перестройка ===
+function rebuild() {
+  if (!font) return;
+  while (snowflakeGroup.children.length > 0) {
+    const ch = snowflakeGroup.children[0];
+    snowflakeGroup.remove(ch);
+    if (ch.geometry) ch.geometry.dispose();
+  }
+
+  const rayCount = getRayCount();
+  const diameter = Math.max(1, numVal('diameter', 110));
+  const thickness = Math.max(0.5, numVal('thickness', 2));
+  const rayWidth = getRayWidth();
+  const textThickness = getTextThickness();
+  const endRadius = getEndDiameter() / 2;
+  const textOffset = getTextOffset();
+  const direction = document.getElementById('direction').value;
+  const text = document.getElementById('defaultText').value || '';
+  const heightStart = numVal('heightStart', 16);
+  const heightEnd = numVal('heightEnd', 8);
+  const align = document.getElementById('align').value;
+  const offsetY = numVal('offsetY', 0);
+  const thickScale = document.getElementById('thickScale').checked;
+  const mat = new THREE.MeshStandardMaterial({ color: 0x00d2ff, roughness: 0.3 });
+
+  for (let i = 0; i < rayCount; i++) {
+    const g = getRayGeometry(i, rayCount, diameter);
+    const start = new THREE.Vector3(g.sx, g.sy, 0);
+    const end = new THREE.Vector3(g.ex, g.ey, 0);
+    const rayGroup = makeRayMesh(start, end, rayWidth, thickness, endRadius);
+    if (rayGroup) snowflakeGroup.add(rayGroup);
+    if (!text) continue;
+
+    const rayLen = g.rayLength;
+    const off = Math.min(textOffset, rayLen * 0.9);
+    const targetTextLen = Math.max(1, rayLen - off);
+    const textCenterX = off + targetTextLen / 2;
+
+    const textGeo = makeTextGeometry(text, targetTextLen, heightStart, heightEnd, thickness, textThickness, align, thickScale);
+    if (!textGeo) continue;
+
+    const avgH = (heightStart + heightEnd) / 2;
+    let yShift = 0;
+    if (align === 'bottom') yShift = -avgH / 3 - offsetY;
+    else if (align === 'middle') yShift = -offsetY;
+    else yShift = avgH / 2 - offsetY;
+
+    const textMesh = new THREE.Mesh(textGeo, mat);
+    textMesh.position.y = yShift;
+    if (direction === 'edgeToCenter') textMesh.rotation.y = Math.PI;
+    textMesh.position.x = textCenterX;
+
+    const textGroup = new THREE.Group();
+    textGroup.add(textMesh);
+    textGroup.rotation.z = g.textAngle;
+    textGroup.position.set(g.sx, g.sy, 0);
+    snowflakeGroup.add(textGroup);
+  }
+  statusEl.textContent = `Лучей: ${rayCount}, диаметр: ${diameter} мм`;
+}
+
+// === Экспорт ===
+exportBtn.addEventListener('click', () => {
+  if (!font) return;
+  const exporter = new STLExporter();
+  const result = exporter.parse(snowflakeGroup, { binary: true });
+  const blob = new Blob([result], { type: 'application/octet-stream' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'snowflake.stl';
+  link.click();
+  URL.revokeObjectURL(link.href);
+});
+
+// === Реакция на изменения ===
+['defaultText','direction','coupling','couplingGap','diameter','thickness','rayWidth','textThickness','endDiameter','textOffset','heightStart','heightEnd','align','offsetY','screenDiagonalIn'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) { el.addEventListener('input', rebuild); el.addEventListener('change', rebuild); }
+});
+document.getElementById('thickScale').addEventListener('change', rebuild);
+document.getElementById('rayCount').addEventListener('change', () => {
+  const rc = document.getElementById('rayCount');
+  if (getCoupling() === 'tangent' && parseInt(rc.value) < 3) rc.value = 3;
+  rebuild();
+});
+
+// === Смена шрифта ===
+document.getElementById('font').addEventListener('change', (e) => {
+  const name = e.target.value;
+  clearErrors();
+  statusEl.textContent = `Загрузка ${name}...`;
+  loadFontByName(name,
+    (f) => { font = f; statusEl.textContent = `Шрифт ${name} загружен`; rebuild(); },
+    () => { statusEl.textContent = `Не удалось загрузить ${name}.`; }
+  );
+});
+
+// === Рендер ===
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(window.devicePixelRatio || 1);
+});
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
