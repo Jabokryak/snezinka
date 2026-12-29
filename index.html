@@ -736,30 +736,23 @@ function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness,
     const points = [...component.points.values()];
     if (!points.length) continue;
 
-    const ownTriangles = new Map([[component.mesh, new Set(component.triangles)]]);
-    const ownVertices = new Map([[component.mesh, component.vertexIndices]]);
     let nearestBodyDistance = Infinity;
-    let nearestTextDistance = Infinity;
 
     for (const point of points) {
       nearestBodyDistance = Math.min(
         nearestBodyDistance,
         nearestSurface(point, bodyMeshes).distance
       );
-      nearestTextDistance = Math.min(
-        nearestTextDistance,
-        nearestSurface(point, [component.mesh], ownTriangles, ownVertices).distance
-      );
     }
 
-    const isCloserToSiblingText =
-      nearestTextDistance < nearestBodyDistance - 1e-4;
+    // Если элемент уже касается луча или другого тела снежинки,
+    // дополнительная перемычка ему не нужна.
     const touchesBody = nearestBodyDistance <= tolerance;
 
-    if (!touchesBody || isCloserToSiblingText) {
+    if (!touchesBody) {
       detachedComponents.push({ ...component, points });
     }
-  }
+    }
 
   if (!detachedComponents.length) return;
 
