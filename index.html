@@ -48,7 +48,6 @@
     cursor: pointer; box-shadow: 0 0 10px rgba(0,0,0,0.5);
   }
   #zoomResetBtn:hover { background: #c0e8ff; }
-
   #errorBox {
     position: fixed; bottom: 12px; right: 12px; z-index: 20;
     background: rgba(60, 20, 20, 0.95); border: 1px solid #a04040;
@@ -77,7 +76,6 @@
   #errList { max-height: 160px; overflow-y: auto; }
   #errList div { margin-bottom: 4px; word-break: break-all; }
   #errorBox.hidden { display: none; }
-
   .tab-bar { display: flex; gap: 4px; margin-top: 10px; flex-wrap: wrap; }
   .tab-bar button {
     flex: 1 1 auto; min-width: 32px; margin-top: 0; padding: 4px 6px; font-size: 11px;
@@ -563,161 +561,269 @@ function addPrismBetween(group, p1, p2, width, thickness, mat) {
   addQuad(group, c3, c4, c4, c3, zTop, zTop, zBot, zBot, mat);
   addQuad(group, c4, c1, c1, c4, zTop, zTop, zBot, zBot, mat);
 }
-function bridgeDetachedTextParts(geo, textMesh, textGroup, rayWidth, bridgeWidth, thickness, method) {
-  const position = geo.attributes.position;
-  const index = geo.index;
-  const triangleCount = Math.floor((index ? index.count : position.count) / 3);
-  const parent = Array.from({ length: triangleCount }, (_, i) => i);
-  const firstTriangle = new Map();
-  const coordinates = new Map();
 
-  const vertexKey = (vertexIndex) => {
-    const x = position.getX(vertexIndex);
-    const y = position.getY(vertexIndex);
-    const z = position.getZ(vertexIndex);
-    const key = `${Math.round(x * 10000)},${Math.round(y * 10000)},${Math.round(z * 10000)}`;
-    if (!coordinates.has(key)) coordinates.set(key, new THREE.Vector3(x, y, z));
-    return key;
-  };
-  const find = (i) => {
-    while (parent[i] !== i) {
-      parent[i] = parent[parent[i]];
-      i = parent[i];
-    }
-    return i;
-  };
-  const join = (a, b) => {
-    const rootA = find(a), rootB = find(b);
-    if (rootA !== rootB) parent[rootB] = rootA;
-  };
+// === Поиск и соединение отдельно стоящих элементов ===
+function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness, method) {
+  rootGroup.updateMatrixWorld(true);
 
-  for (let t = 0; t < triangleCount; t++) {
-    for (let corner = 0; corner < 3; corner++) {
-      const vertexIndex = index ? index.getX(t * 3 + corner) : t * 3 + corner;
-      const key = vertexKey(vertexIndex);
-      if (firstTriangle.has(key)) join(t, firstTriangle.get(key));
-      else firstTriangle.set(key, t);
-    }
-  }
-
-  const components = new Map();
-  for (let t = 0; t < triangleCount; t++) {
-    const root = find(t);
-    if (!components.has(root)) components.set(root, { keys: new Set(), triangles: [] });
-    components.get(root).triangles.push(t);
-  }
-  for (const [key, triangle] of firstTriangle) {
-    components.get(find(triangle)).keys.add(key);
-  }
-
-  textMesh.updateMatrix();
-  textGroup.updateMatrix();
-  snowflakeGroup.updateMatrixWorld(true);
-
+  const meshes = [];
+  const textMeshes = [];
   const bodyMeshes = [];
-  snowflakeGroup.traverse((object) => {
-    if (!object.isMesh || object.userData.isBridge || object.userData.isRay) return;
-    let ancestor = object.parent;
-    while (ancestor && ancestor !== snowflakeGroup) {
-      if (ancestor.userData.isTextGroup) return;
-      ancestor = ancestor.parent;
+
+  const hasAncestorFlag = (object, flag) => {
+    let current = object;
+    while (current && current !== rootGroup) {
+      if (current.userData && current.userData[flag]) return true;
+      current = current.parent;
     }
-    bodyMeshes.push(object);
+    return false;
+  };
+
+  rootGroup.traverse((object) => {
+    if (!object.isMesh || hasAncestorFlag(object, 'isBridge')) return;
+    meshes.push(object);
+    if (hasAncestorFlag(object, 'isTextGroup')) textMeshes.push(object);
+    else bodyMeshes.push(object);
   });
 
-  const componentData = [];
-  for (const component of components.values()) {
-    const points = [...component.keys].map((key) =>
-      coordinates.get(key).clone().applyMatrix4(textMesh.matrix).applyMatrix4(textGroup.matrix)
-    );
-    if (points.length) componentData.push({ ...component, points });
+  if (!textMeshes.length || !bodyMeshes.length) return;
+
+  const componentRecords = [];
+
+  for (const mesh of textMeshes) {
+    const geometry = mesh.geometry;
+    const position = geometry.attributes.position;
+    const index = geometry.index;
+    if (!position) continue;
+
+    const triangleCount = Math.floor((index ? index.count : position.count) / 3);
+    if (!triangleCount) continue;
+
+    const parent = Array.from({ length: triangleCount }, (_, i) => i);
+    const firstTriangleByVertex = new Map();
+    const vertexKeysByTriangle = Array.from({ length: triangleCount }, () => []);
+
+    const getVertexKey = (vertexIndex) => {
+      const x = position.getX(vertexIndex);
+      const y = position.getY(vertexIndex);
+      const z = position.getZ(vertexIndex);
+      return `${Math.round(x * 10000)},${Math.round(y * 10000)},${Math.round(z * 10000)}`;
+    };
+
+    const find = (i) => {
+      while (parent[i] !== i) {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+      }
+      return i;
+    };
+
+    const join = (a, b) => {
+      const rootA = find(a);
+      const rootB = find(b);
+      if (rootA !== rootB) parent[rootB] = rootA;
+    };
+
+    for (let triangle = 0; triangle < triangleCount; triangle++) {
+      for (let corner = 0; corner < 3; corner++) {
+        const vertexIndex = index ? index.getX(triangle * 3 + corner) : triangle * 3 + corner;
+        const key = getVertexKey(vertexIndex);
+        vertexKeysByTriangle[triangle].push({ key, vertexIndex });
+
+        if (firstTriangleByVertex.has(key)) {
+          join(triangle, firstTriangleByVertex.get(key));
+        } else {
+          firstTriangleByVertex.set(key, triangle);
+        }
+      }
+    }
+
+    const components = new Map();
+    for (let triangle = 0; triangle < triangleCount; triangle++) {
+      const componentRoot = find(triangle);
+      if (!components.has(componentRoot)) {
+        components.set(componentRoot, {
+          mesh,
+          triangles: [],
+          vertexIndices: new Set(),
+          points: new Map()
+        });
+      }
+
+      const component = components.get(componentRoot);
+      component.triangles.push(triangle);
+
+      for (const { key, vertexIndex } of vertexKeysByTriangle[triangle]) {
+        component.vertexIndices.add(vertexIndex);
+        if (!component.points.has(key)) {
+          const point = new THREE.Vector3(
+            position.getX(vertexIndex),
+            position.getY(vertexIndex),
+            position.getZ(vertexIndex)
+          ).applyMatrix4(mesh.matrixWorld);
+          component.points.set(key, point);
+        }
+      }
+    }
+
+    componentRecords.push(...components.values());
   }
 
-  const nearestSurface = (point) => {
-    let distance = Infinity;
-    let nearest = null;
-    const pointWorld = snowflakeGroup.localToWorld(point.clone());
+  const pointToWorld = (point) => rootGroup.localToWorld(point.clone());
+  const worldToRoot = (point) => rootGroup.worldToLocal(point.clone());
+
+  const nearestSurface = (pointWorld, targetMeshes, excludedTriangles = null, excludedVertices = null) => {
+    let bestDistance = Infinity;
+    let bestPoint = null;
     const a = new THREE.Vector3();
     const b = new THREE.Vector3();
     const c = new THREE.Vector3();
     const candidate = new THREE.Vector3();
-    const localCandidate = new THREE.Vector3();
 
-    for (const object of bodyMeshes) {
+    for (const object of targetMeshes) {
       const geometry = object.geometry;
-      const bodyPosition = geometry.attributes.position;
-      const bodyIndex = geometry.index;
+      const position = geometry.attributes.position;
+      const index = geometry.index;
+      if (!position) continue;
+
       if (method === 'vertex') {
-        for (let i = 0; i < bodyPosition.count; i++) {
-          candidate.fromBufferAttribute(bodyPosition, i).applyMatrix4(object.matrixWorld);
-          const d = pointWorld.distanceTo(candidate);
-          if (d < distance) {
-            distance = d;
-            nearest = snowflakeGroup.worldToLocal(candidate.clone());
+        const excluded = excludedVertices && excludedVertices.get(object);
+        for (let i = 0; i < position.count; i++) {
+          if (excluded && excluded.has(i)) continue;
+          candidate.fromBufferAttribute(position, i).applyMatrix4(object.matrixWorld);
+          const distance = pointWorld.distanceTo(candidate);
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            bestPoint = candidate.clone();
           }
         }
         continue;
       }
-      const count = Math.floor((bodyIndex ? bodyIndex.count : bodyPosition.count) / 3);
-      for (let t = 0; t < count; t++) {
-        const ia = bodyIndex ? bodyIndex.getX(t * 3) : t * 3;
-        const ib = bodyIndex ? bodyIndex.getX(t * 3 + 1) : t * 3 + 1;
-        const ic = bodyIndex ? bodyIndex.getX(t * 3 + 2) : t * 3 + 2;
-        a.fromBufferAttribute(bodyPosition, ia).applyMatrix4(object.matrixWorld);
-        b.fromBufferAttribute(bodyPosition, ib).applyMatrix4(object.matrixWorld);
-        c.fromBufferAttribute(bodyPosition, ic).applyMatrix4(object.matrixWorld);
+
+      const triangleCount = Math.floor((index ? index.count : position.count) / 3);
+      const excluded = excludedTriangles && excludedTriangles.get(object);
+
+      for (let triangle = 0; triangle < triangleCount; triangle++) {
+        if (excluded && excluded.has(triangle)) continue;
+
+        const ia = index ? index.getX(triangle * 3) : triangle * 3;
+        const ib = index ? index.getX(triangle * 3 + 1) : triangle * 3 + 1;
+        const ic = index ? index.getX(triangle * 3 + 2) : triangle * 3 + 2;
+
+        a.fromBufferAttribute(position, ia).applyMatrix4(object.matrixWorld);
+        b.fromBufferAttribute(position, ib).applyMatrix4(object.matrixWorld);
+        c.fromBufferAttribute(position, ic).applyMatrix4(object.matrixWorld);
+
         new THREE.Triangle(a, b, c).closestPointToPoint(pointWorld, candidate);
-        const d = pointWorld.distanceTo(candidate);
-        if (d < distance) {
-          distance = d;
-          nearest = snowflakeGroup.worldToLocal(candidate.clone());
+        const distance = pointWorld.distanceTo(candidate);
+
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestPoint = candidate.clone();
         }
       }
     }
-    return { distance, point: nearest };
+
+    return { distance: bestDistance, point: bestPoint };
   };
 
   const tolerance = Math.max(0.1, (rayWidth + (bridgeWidth || rayWidth)) / 2);
-  for (const component of componentData) {
-    let connected = false;
-    for (const point of component.points) {
-      if (nearestSurface(point).distance <= tolerance) {
-        connected = true;
+  const detachedComponents = [];
+
+  // Сначала определяем островки по расстоянию до лучей и прочего основного тела.
+  for (const component of componentRecords) {
+    const points = [...component.points.values()];
+    if (!points.length) continue;
+
+    let touchesBody = false;
+    for (const point of points) {
+      if (nearestSurface(point, bodyMeshes).distance <= tolerance) {
+        touchesBody = true;
         break;
       }
     }
-    if (connected) continue;
 
+    if (!touchesBody) detachedComponents.push({ ...component, points });
+  }
+
+  if (!detachedComponents.length) return;
+
+  // Исключаем геометрию всех найденных островков, чтобы островки
+  // не соединялись друг с другом вместо основного тела.
+  const excludedTriangles = new Map();
+  const excludedVertices = new Map();
+
+  for (const component of detachedComponents) {
+    if (!excludedTriangles.has(component.mesh)) excludedTriangles.set(component.mesh, new Set());
+    if (!excludedVertices.has(component.mesh)) excludedVertices.set(component.mesh, new Set());
+
+    for (const triangle of component.triangles) {
+      excludedTriangles.get(component.mesh).add(triangle);
+    }
+    for (const vertexIndex of component.vertexIndices) {
+      excludedVertices.get(component.mesh).add(vertexIndex);
+    }
+  }
+
+  const targetMeshes = meshes.filter(mesh => !hasAncestorFlag(mesh, 'isBridge'));
+
+  for (const component of detachedComponents) {
     let bestDistance = Infinity;
     let bestSource = null;
     let bestTarget = null;
-    for (const point of component.points) {
-      const nearest = nearestSurface(point);
+
+    // Проверяем вершины островка и ищем ближайшую точку на любой
+    // поверхности модели, кроме всех отдельно стоящих островков.
+    for (const sourcePoint of component.points) {
+      const nearest = nearestSurface(
+        sourcePoint,
+        targetMeshes,
+        excludedTriangles,
+        excludedVertices
+      );
+
       if (nearest.point && nearest.distance < bestDistance) {
         bestDistance = nearest.distance;
-        bestSource = point;
+        bestSource = sourcePoint;
         bestTarget = nearest.point;
       }
     }
 
     if (!bestSource || !bestTarget || bestDistance < 1e-6) continue;
+
+    const xs = component.points.map(point => point.x);
+    const ys = component.points.map(point => point.y);
     const objectSize = Math.max(
-      Math.max(...component.points.map((p) => p.x)) - Math.min(...component.points.map((p) => p.x)),
-      Math.max(...component.points.map((p) => p.y)) - Math.min(...component.points.map((p) => p.y))
+      Math.max(...xs) - Math.min(...xs),
+      Math.max(...ys) - Math.min(...ys)
     );
-    const requestedWidth = bridgeWidth > 0 ? bridgeWidth : Math.min(rayWidth, Math.max(0.1, objectSize * 0.5));
+
+    const requestedWidth = bridgeWidth > 0
+      ? bridgeWidth
+      : Math.min(rayWidth, Math.max(0.1, objectSize * 0.5));
+
     const actualBridgeWidth = objectSize < requestedWidth
       ? Math.max(0.1, objectSize - 0.1)
       : requestedWidth;
-    const source = bestSource.clone();
+
+    const source = worldToRoot(bestSource);
+    const target = worldToRoot(bestTarget);
+
+    // Модель печатается плоской: перемычка располагается в плоскости XY.
     source.z = 0;
-    const target = bestTarget.clone();
     target.z = 0;
-    const bridgeChildStart = snowflakeGroup.children.length;
-    addPrismBetween(snowflakeGroup, source, target, actualBridgeWidth, thickness,
-      new THREE.MeshStandardMaterial({ color: 0x00d2ff, roughness: 0.3, side: THREE.DoubleSide }));
-    for (let i = bridgeChildStart; i < snowflakeGroup.children.length; i++) {
-      snowflakeGroup.children[i].userData.isBridge = true;
+
+    const bridgeChildStart = rootGroup.children.length;
+    const material = new THREE.MeshStandardMaterial({
+      color: 0x00d2ff,
+      roughness: 0.3,
+      side: THREE.DoubleSide
+    });
+
+    addPrismBetween(rootGroup, source, target, actualBridgeWidth, thickness, material);
+
+    for (let i = bridgeChildStart; i < rootGroup.children.length; i++) {
+      rootGroup.children[i].userData.isBridge = true;
     }
   }
 }
@@ -855,13 +961,11 @@ async function rebuild() {
   const coupling = getCoupling();
   const fontName = document.getElementById('font').value;
   const mat = new THREE.MeshStandardMaterial({ color: 0x00d2ff, roughness: 0.3, side: THREE.DoubleSide });
-  const raySegments = [];
 
   for (let i = 0; i < rayCount; i++) {
     const g = getRayGeometry(i, rayCount, diameter);
     const start = new THREE.Vector3(g.sx, g.sy, 0);
     const end = new THREE.Vector3(g.ex, g.ey, 0);
-    raySegments.push({ start, end });
     const rayGroup = makeRayMesh(start, end, rayWidth, thickness, i === 0 ? 0 : endRadius);
     if (rayGroup) {
       rayGroup.userData.isRay = true;
@@ -907,9 +1011,8 @@ async function rebuild() {
     const textMesh = new THREE.Mesh(textGeo, mat);
 
     // Для centerToEdge: текст отзеркален по Y при взгляде с лицевой стороны.
-    // Поворачиваем на 180° вокруг X (переворачивает Y и Z) и инвертируем yShift,
-    // чтобы выравнивание bottom/middle/top осталось корректным.
-    // Для edgeToCenter: поворот на 180° вокруг Y (разворачивает строку по X, не трогает Y) — уже работает правильно.
+    // Поворачиваем на 180° вокруг X и инвертируем yShift.
+    // Для edgeToCenter: поворот на 180° вокруг Y разворачивает строку по X.
     if (direction === 'edgeToCenter') {
       textMesh.rotation.y = Math.PI;
       textMesh.position.y = yShift;
@@ -925,17 +1028,25 @@ async function rebuild() {
     textGroup.rotation.z = g.textAngle;
     textGroup.position.set(g.sx, g.sy, 0);
     snowflakeGroup.add(textGroup);
-    try {
-      bridgeDetachedTextParts(textGeo, textMesh, textGroup, rayWidth, getBridgeWidth(), thickness,
-        document.getElementById('bridgeTargetMethod').value);
-    } catch (e) {
-      addError('Не удалось создать перемычки: ' + (e && e.message ? e.message : e));
-    }
   }
 
   if (coupling === 'polygon') {
     const polyGroup = makePolygon(rayCount, getCouplingGap(), thickness, endDiameter, mat);
     snowflakeGroup.add(polyGroup);
+  }
+
+  // Ищем островки после добавления лучей, всех надписей и многоугольника,
+  // чтобы каждой перемычке была доступна вся геометрия снежинки.
+  try {
+    addBridgesForDetachedParts(
+      snowflakeGroup,
+      getBridgeWidth(),
+      rayWidth,
+      thickness,
+      document.getElementById('bridgeTargetMethod').value
+    );
+  } catch (e) {
+    addError('Не удалось создать перемычки: ' + (e && e.message ? e.message : e));
   }
 
   statusEl.textContent = `Лучей: ${rayCount}, диаметр: ${diameter} мм`;
