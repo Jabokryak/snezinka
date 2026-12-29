@@ -163,6 +163,8 @@
     <input type="number" id="thickness" min="1" max="20" value="1.2" step="0.1">
     <label>Ширина луча (мм):</label>
     <input type="number" id="rayWidth" min="0.5" max="30" value="1.6" step="0.1">
+    <label>Ширина перемычек (мм):</label>
+    <input type="number" id="bridgeWidth" min="0.1" max="30" value="0.8" step="0.1">
     <label>Толщина надписей (мм):</label>
     <input type="number" id="textThickness" min="0.5" max="20" value="2" step="0.5">
     <label>Диаметр кругляшков (мм):</label>
@@ -448,6 +450,7 @@ function getCoupling() { return document.getElementById('coupling').value; }
 function getCouplingGap() { return Math.max(0, numVal('couplingGap', 2)); }
 function getRayCount() { return Math.max(1, intVal('rayCount', 6)); }
 function getRayWidth() { return Math.max(0.5, numVal('rayWidth', 1.6)); }
+function getBridgeWidth() { return Math.max(0.1, numVal('bridgeWidth', 0.8)); }
 function getTextThickness() { return Math.max(0.5, numVal('textThickness', 2)); }
 function getEndDiameter() {
   const el = document.getElementById('endDiameter');
@@ -550,7 +553,7 @@ function addPrismBetween(group, p1, p2, width, thickness, mat) {
   addQuad(group, c3, c4, c4, c3, zTop, zTop, zBot, zBot, mat);
   addQuad(group, c4, c1, c1, c4, zTop, zTop, zBot, zBot, mat);
 }
-function bridgeDetachedTextParts(geo, textMesh, textGroup, raySegments, rayWidth, thickness) {
+function bridgeDetachedTextParts(geo, textMesh, textGroup, raySegments, rayWidth, bridgeWidth, thickness) {
   const position = geo.attributes.position;
   const index = geo.index;
   const triangleCount = Math.floor((index ? index.count : position.count) / 3);
@@ -592,63 +595,74 @@ function bridgeDetachedTextParts(geo, textMesh, textGroup, raySegments, rayWidth
 
   textMesh.updateMatrix();
   textGroup.updateMatrix();
-  const bridgeWidth = Math.max(0.6, Math.min(1, rayWidth * 0.5));
 
   for (const keys of components.values()) {
-    let bestDistance = Infinity;
-    let bestPoint = null;
-    let bestCenter = null;
-    let centroidX = 0, centroidY = 0;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     const points = [];
-
     for (const key of keys) {
       const point = coordinates.get(key).clone()
         .applyMatrix4(textMesh.matrix)
         .applyMatrix4(textGroup.matrix);
       points.push(point);
-      centroidX += point.x;
-      centroidY += point.y;
+      minX = Math.min(minX, point.x);
+      maxX = Math.max(maxX, point.x);
+      minY = Math.min(minY, point.y);
+      maxY = Math.max(maxY, point.y);
     }
     if (!points.length) continue;
-    centroidX /= points.length;
-    centroidY /= points.length;
+
+    const objectSize = Math.max(maxX - minX, maxY - minY);
+    const actualBridgeWidth = objectSize < bridgeWidth
+      ? Math.max(0.1, objectSize - 0.1)
+      : bridgeWidth;
+
+    let bestDistance = Infinity;
+    let bestPoint = null;
+    let bestTarget = null;
+    snowflakeGroup.updateMatrixWorld(true);
 
     for (const point of points) {
-      for (const segment of raySegments) {
-        const dx = segment.end.x - segment.start.x;
-        const dy = segment.end.y - segment.start.y;
-        const lengthSquared = dx * dx + dy * dy;
-        if (lengthSquared < 1e-9) continue;
-        const t = Math.max(0, Math.min(1,
-          ((point.x - segment.start.x) * dx + (point.y - segment.start.y) * dy) / lengthSquared
-        ));
-        const center = new THREE.Vector3(segment.start.x + t * dx, segment.start.y + t * dy, 0);
-        const distance = Math.hypot(point.x - center.x, point.y - center.y);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestPoint = point;
-          bestCenter = center;
+      snowflakeGroup.traverse((object) => {
+        if (!object.isMesh || object === textMesh || object.userData.isBridge ||
+            object.parent?.userData.isTextGroup) return;
+
+        const geometry = object.geometry;
+        const position = geometry.attributes.position;
+        const index = geometry.index;
+        const triangleCount = Math.floor((index ? index.count : position.count) / 3);
+        const a = new THREE.Vector3();
+        const b = new THREE.Vector3();
+        const c = new THREE.Vector3();
+        const target = new THREE.Vector3();
+
+        for (let t = 0; t < triangleCount; t++) {
+          const ia = index ? index.getX(t * 3) : t * 3;
+          const ib = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+          const ic = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+          a.fromBufferAttribute(position, ia).applyMatrix4(object.matrixWorld);
+          b.fromBufferAttribute(position, ib).applyMatrix4(object.matrixWorld);
+          c.fromBufferAttribute(position, ic).applyMatrix4(object.matrixWorld);
+          new THREE.Triangle(a, b, c).closestPointToPoint(point, target);
+          const distance = point.distanceTo(target);
+
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            bestPoint = point;
+            bestTarget = target.clone();
+          }
         }
-      }
+      });
     }
 
-    if (!bestPoint || bestDistance <= rayWidth / 2 + 0.15) continue;
-    const dirX = (bestPoint.x - bestCenter.x) / bestDistance;
-    const dirY = (bestPoint.y - bestCenter.y) / bestDistance;
-    const target = new THREE.Vector3(
-      bestCenter.x + dirX * Math.max(0, rayWidth / 2 - 0.15),
-      bestCenter.y + dirY * Math.max(0, rayWidth / 2 - 0.15),
-      0
-    );
-    const inwardLength = Math.hypot(centroidX - bestPoint.x, centroidY - bestPoint.y);
+    if (!bestPoint || bestDistance < 1e-6) continue;
     const source = bestPoint.clone();
-    if (inwardLength > 1e-6) {
-      source.x += (centroidX - bestPoint.x) / inwardLength * 0.2;
-      source.y += (centroidY - bestPoint.y) / inwardLength * 0.2;
+    source.z = 0;
+    const bridgeChildStart = snowflakeGroup.children.length;
+    addPrismBetween(snowflakeGroup, source, bestTarget, actualBridgeWidth, thickness,
+      new THREE.MeshStandardMaterial({ color: 0x00d2ff, roughness: 0.3, side: THREE.DoubleSide }));
+    for (let i = bridgeChildStart; i < snowflakeGroup.children.length; i++) {
+      snowflakeGroup.children[i].userData.isBridge = true;
     }
-    addPrismBetween(snowflakeGroup, source, target, bridgeWidth, thickness, new THREE.MeshStandardMaterial({
-      color: 0x00d2ff, roughness: 0.3, side: THREE.DoubleSide
-    }));
   }
 }
 
@@ -847,11 +861,12 @@ async function rebuild() {
 
     const textGroup = new THREE.Group();
     textGroup.add(textMesh);
+    textGroup.userData.isTextGroup = true;
     textGroup.rotation.z = g.textAngle;
     textGroup.position.set(g.sx, g.sy, 0);
     snowflakeGroup.add(textGroup);
     try {
-      bridgeDetachedTextParts(textGeo, textMesh, textGroup, raySegments, rayWidth, thickness);
+      bridgeDetachedTextParts(textGeo, textMesh, textGroup, raySegments, rayWidth, getBridgeWidth(), thickness);
     } catch (e) {
       addError('Не удалось создать перемычки: ' + (e && e.message ? e.message : e));
     }
@@ -879,7 +894,7 @@ exportBtn.addEventListener('click', () => {
 });
 
 // === Реакция на изменения ===
-['defaultText','coupling','couplingGap','diameter','thickness','rayWidth','textThickness','endDiameter','textOffset','heightStart','heightEnd','align','offsetY','screenDiagonalIn'].forEach(id => {
+['defaultText','coupling','couplingGap','diameter','thickness','rayWidth','bridgeWidth','textThickness','endDiameter','textOffset','heightStart','heightEnd','align','offsetY','screenDiagonalIn'].forEach(id => {
   const el = document.getElementById(id);
   if (el) { el.addEventListener('input', rebuild); el.addEventListener('change', rebuild); }
 });
