@@ -789,10 +789,11 @@ async function rebuild() {
 
   for (let i = 0; i < rayCount; i++) {
     const g = getRayGeometry(i, rayCount, diameter);
-    raySegments.push({ start, end });
     const start = new THREE.Vector3(g.sx, g.sy, 0);
     const end = new THREE.Vector3(g.ex, g.ey, 0);
+    raySegments.push({ start, end });
     const rayGroup = makeRayMesh(start, end, rayWidth, thickness, i === 0 ? 0 : endRadius);
+    if (rayGroup) snowflakeGroup.add(rayGroup);
     if (rayGroup) snowflakeGroup.add(rayGroup);
 
     if (i === 0) {
