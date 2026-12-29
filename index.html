@@ -8,8 +8,8 @@
   body { margin: 0; overflow: hidden; background: #1a1a2e; font-family: 'Segoe UI', Tahoma, sans-serif; color: #e0e0e0; }
   #ui {
     position: fixed; top: 12px; left: 12px; z-index: 10;
-    background: rgba(22, 33, 62, 0.95); border-radius: 12px; padding: 14px;
-    max-height: calc(100vh - 24px); overflow-y: auto; width: 320px;
+    background: rgba(22, 33, 62, 0.95); border-radius: 12px; padding: 10px;
+    max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; width: 320px;
     box-shadow: 0 0 20px rgba(0,0,0,0.6); font-size: 13px;
     transition: width 0.2s, padding 0.2s;
   }
@@ -29,14 +29,14 @@
     border-radius: 6px; color: #a0d8ef; font-size: 14px; cursor: pointer; line-height: 22px; text-align: center;
   }
   #ui.collapsed #collapseBtn { display: none; }
-  #ui label { display: block; margin-top: 8px; color: #b0c4de; font-size: 12px; }
-  #ui input, #ui select { width: 100%; padding: 5px 8px; margin-top: 2px; border-radius: 6px;
+  #ui label { display: block; margin-top: 5px; color: #b0c4de; font-size: 12px; }
+  #ui input, #ui select { width: 100%; padding: 4px 8px; margin-top: 2px; border-radius: 6px;
     border: 1px solid #2a3a5a; background: #0f1a2e; color: #e0e0e0; font-size: 12px; box-sizing: border-box; }
   #ui input[type="checkbox"] { width: auto; margin-right: 6px; }
   .row { display: flex; align-items: center; margin-top: 8px; }
   .row label { margin: 0; display: inline; }
   #exportBtn {
-    margin-top: 12px; width: 100%; padding: 10px; font-size: 14px; font-weight: 600;
+    position: sticky; bottom: 0; margin-top: 8px; width: 100%; padding: 8px; font-size: 14px; font-weight: 600;
     color: #1a1a1a; background: #00d2ff; border: none; border-radius: 6px; cursor: pointer;
   }
   #exportBtn:disabled { background: #555; color: #999; cursor: not-allowed; }
@@ -164,12 +164,7 @@
     <label>Ширина луча (мм):</label>
     <input type="number" id="rayWidth" min="0.5" max="30" value="1.6" step="0.1">
     <label>Ширина перемычек (мм):</label>
-    <input type="number" id="bridgeWidth" min="0.1" max="30" value="0.8" step="0.1">
-    <label>Способ поиска точки на основном теле:</label>
-    <select id="bridgeTargetMethod">
-      <option value="triangle" selected>Ближайшая точка на поверхности</option>
-      <option value="vertex">Ближайшая вершина</option>
-    </select>
+    <input type="number" id="bridgeWidth" min="0" max="30" value="0.8" step="0.1">
     <label>Толщина надписей (мм):</label>
     <input type="number" id="textThickness" min="0.5" max="20" value="2" step="0.5">
     <label>Диаметр кругляшков (мм):</label>
@@ -188,6 +183,11 @@
     </select>
     <label>Смещение надписи вверх/вниз (мм):</label>
     <input type="number" id="offsetY" value="0" step="0.5">
+    <label>Перемычки для островков:</label>
+    <select id="bridgeTargetMethod">
+      <option value="triangle" selected>Ближайшая точка на поверхности</option>
+      <option value="vertex">Ближайшая вершина</option>
+    </select>
     <label>Диагональ экрана (дюймы):</label>
     <input type="number" id="screenDiagonalIn" min="5" max="100" value="13.3" step="0.1">
     <div style="font-size:11px;color:#7a8ba0;margin-top:2px;">Оценка: <span id="diagEstimate">—</span>". Можно скорректировать вручную.</div>
@@ -455,7 +455,12 @@ function getCoupling() { return document.getElementById('coupling').value; }
 function getCouplingGap() { return Math.max(0, numVal('couplingGap', 2)); }
 function getRayCount() { return Math.max(1, intVal('rayCount', 6)); }
 function getRayWidth() { return Math.max(0.5, numVal('rayWidth', 1.6)); }
-function getBridgeWidth() { return Math.max(0.1, numVal('bridgeWidth', 0.8)); }
+function getBridgeWidth() {
+  const el = document.getElementById('bridgeWidth');
+  if (!el || el.value.trim() === '') return 0;
+  const value = parseFloat(el.value);
+  return isFinite(value) ? Math.max(0, value) : 0;
+}
 function getTextThickness() { return Math.max(0.5, numVal('textThickness', 2)); }
 function getEndDiameter() {
   const el = document.getElementById('endDiameter');
@@ -672,7 +677,7 @@ function bridgeDetachedTextParts(geo, textMesh, textGroup, rayWidth, bridgeWidth
     return { distance, point: nearest };
   };
 
-  const tolerance = Math.max(0.1, (rayWidth + bridgeWidth) / 2);
+  const tolerance = Math.max(0.1, (rayWidth + (bridgeWidth || rayWidth)) / 2);
   for (const component of componentData) {
     let connected = false;
     for (const point of component.points) {
@@ -700,9 +705,10 @@ function bridgeDetachedTextParts(geo, textMesh, textGroup, rayWidth, bridgeWidth
       Math.max(...component.points.map((p) => p.x)) - Math.min(...component.points.map((p) => p.x)),
       Math.max(...component.points.map((p) => p.y)) - Math.min(...component.points.map((p) => p.y))
     );
-    const actualBridgeWidth = objectSize < bridgeWidth
+    const requestedWidth = bridgeWidth > 0 ? bridgeWidth : Math.min(rayWidth, Math.max(0.1, objectSize * 0.5));
+    const actualBridgeWidth = objectSize < requestedWidth
       ? Math.max(0.1, objectSize - 0.1)
-      : bridgeWidth;
+      : requestedWidth;
     const source = bestSource.clone();
     source.z = 0;
     const target = bestTarget.clone();
