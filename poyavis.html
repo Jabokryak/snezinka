@@ -77,6 +77,22 @@
   #errList { max-height: 160px; overflow-y: auto; }
   #errList div { margin-bottom: 4px; word-break: break-all; }
   #errorBox.hidden { display: none; }
+
+  .tab-bar { display: flex; gap: 4px; margin-top: 10px; flex-wrap: wrap; }
+  .tab-bar button {
+    flex: 1 1 auto; min-width: 32px; margin-top: 0; padding: 4px 6px; font-size: 11px;
+    background: #0f3460; border: 1px solid #1a5276; border-radius: 4px; color: #a0d8ef; cursor: pointer;
+  }
+  .tab-bar button.active { background: #1a5276; }
+  .ray-tab-content {
+    margin-top: 6px; max-height: 260px; overflow-y: auto;
+    background: #1a2a4a; border-radius: 6px; padding: 8px;
+  }
+  .ray-tab-content label { font-size: 11px; margin-top: 4px; }
+  .ray-tab-content input, .ray-tab-content select { font-size: 11px; padding: 3px 6px; }
+  .ray-item { margin-bottom: 6px; }
+  .ray-item h3 { margin: 0 0 4px 0; font-size: 12px; color: #a0d8ef; }
+  .ray-item .info { font-size: 10px; color: #7a8ba0; margin-top: 4px; }
 </style>
 <script type="importmap">
 {
@@ -96,7 +112,7 @@
   <button id="toggleBtn" title="Развернуть панель">⚙</button>
   <div class="content">
     <h2>❄️ Снежинка — параметры</h2>
-    <label>Надпись:</label>
+    <label>Надпись (общая):</label>
     <input type="text" id="defaultText" value="СНЕГ">
     <label>Шрифт:</label>
     <select id="font">
@@ -144,8 +160,8 @@
     <label>Диаметр снежинки (мм):</label>
     <input type="number" id="diameter" min="20" max="500" value="110" step="1">
     <label>Толщина снежинки (мм):</label>
-    <input type="number" id="thickness" min="1" max="20" value="2" step="0.5">
-    <label>Толщина луча (мм):</label>
+    <input type="number" id="thickness" min="1" max="20" value="1.2" step="0.1">
+    <label>Ширина луча (мм):</label>
     <input type="number" id="rayWidth" min="0.5" max="30" value="1.6" step="0.1">
     <label>Толщина надписей (мм):</label>
     <input type="number" id="textThickness" min="0.5" max="20" value="2" step="0.5">
@@ -168,6 +184,12 @@
     <label>Диагональ экрана (дюймы):</label>
     <input type="number" id="screenDiagonalIn" min="5" max="100" value="13.3" step="0.1">
     <div style="font-size:11px;color:#7a8ba0;margin-top:2px;">Оценка: <span id="diagEstimate">—</span>". Можно скорректировать вручную.</div>
+
+    <h2 style="margin-top:12px;">Настройки лучей</h2>
+    <div style="font-size:11px;color:#7a8ba0;">Пустые поля — берутся с первого луча</div>
+    <div class="tab-bar" id="rayTabs"></div>
+    <div class="ray-tab-content" id="rayContent"></div>
+
     <button id="exportBtn" disabled>Скачать .STL</button>
     <div id="status">Загрузка шрифта...</div>
   </div>
@@ -270,6 +292,110 @@ scene.add(snowflakeGroup);
 const exportBtn = document.getElementById('exportBtn');
 const statusEl = document.getElementById('status');
 
+// === Индивидуальные настройки лучей ===
+let raySettings = [];
+
+function initRaySettings(count) {
+  raySettings = [];
+  for (let i = 0; i < count; i++) {
+    raySettings.push({
+      text: '',
+      offsetY: null,
+      heightStart: null,
+      heightEnd: null,
+      align: null,
+      textOffset: null
+    });
+  }
+  renderRayTabs();
+  renderRaySettings(0);
+}
+
+function getEffectiveRaySettings(index) {
+  const globalText = document.getElementById('defaultText').value || '';
+  const globalOffsetY = numVal('offsetY', 0);
+  const globalHeightStart = numVal('heightStart', 16);
+  const globalHeightEnd = numVal('heightEnd', 8);
+  const globalAlign = document.getElementById('align').value;
+  const globalTextOffset = numVal('textOffset', 7);
+
+  const s = raySettings[index] || { text: '', offsetY: null, heightStart: null, heightEnd: null, align: null, textOffset: null };
+
+  if (index === 0) {
+    return {
+      text: s.text || globalText,
+      offsetY: s.offsetY !== null ? s.offsetY : globalOffsetY,
+      heightStart: s.heightStart !== null ? s.heightStart : globalHeightStart,
+      heightEnd: s.heightEnd !== null ? s.heightEnd : globalHeightEnd,
+      align: s.align !== null ? s.align : globalAlign,
+      textOffset: s.textOffset !== null ? s.textOffset : globalTextOffset
+    };
+  }
+  const first = getEffectiveRaySettings(0);
+  return {
+    text: s.text || first.text,
+    offsetY: s.offsetY !== null ? s.offsetY : first.offsetY,
+    heightStart: s.heightStart !== null ? s.heightStart : first.heightStart,
+    heightEnd: s.heightEnd !== null ? s.heightEnd : first.heightEnd,
+    align: s.align !== null ? s.align : first.align,
+    textOffset: s.textOffset !== null ? s.textOffset : first.textOffset
+  };
+}
+
+function renderRayTabs() {
+  const tabs = document.getElementById('rayTabs');
+  tabs.innerHTML = '';
+  raySettings.forEach((_, i) => {
+    const btn = document.createElement('button');
+    btn.textContent = `Луч ${i + 1}`;
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#rayTabs button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      renderRaySettings(i);
+    });
+    if (i === 0) btn.classList.add('active');
+    tabs.appendChild(btn);
+  });
+  renderRaySettings(0);
+}
+
+function renderRaySettings(index) {
+  const content = document.getElementById('rayContent');
+  content.innerHTML = '';
+  const s = raySettings[index] || { text: '', offsetY: null, heightStart: null, heightEnd: null, align: null, textOffset: null };
+
+  const div = document.createElement('div');
+  div.className = 'ray-item';
+  div.innerHTML = `
+    <h3>Луч ${index + 1}</h3>
+    <label>Надпись (пусто — как на первом луче):</label>
+    <input type="text" id="rayText_${index}" value="${s.text}" placeholder="Оставьте пустым для общей">
+    <label>Смещение вверх/вниз (мм):</label>
+    <input type="number" id="rayOffsetY_${index}" value="${s.offsetY !== null ? s.offsetY : ''}" placeholder="По умолч." step="0.5">
+    <label>Высота в начале (мм):</label>
+    <input type="number" id="rayHeightStart_${index}" value="${s.heightStart !== null ? s.heightStart : ''}" placeholder="По умолч." step="0.5">
+    <label>Высота в конце (мм):</label>
+    <input type="number" id="rayHeightEnd_${index}" value="${s.heightEnd !== null ? s.heightEnd : ''}" placeholder="По умолч." step="0.5">
+    <label>Отступ текста от начала луча (мм):</label>
+    <input type="number" id="rayTextOffset_${index}" value="${s.textOffset !== null ? s.textOffset : ''}" placeholder="По умолч." step="0.5">
+    <label>Выравнивание:</label>
+    <select id="rayAlign_${index}">
+      <option value="bottom" ${s.align === 'bottom' || s.align === null ? 'selected' : ''}>По низу</option>
+      <option value="middle" ${s.align === 'middle' ? 'selected' : ''}>По середине</option>
+      <option value="top" ${s.align === 'top' ? 'selected' : ''}>По верху</option>
+    </select>
+    <div class="info">Пустые поля — берутся с первого луча</div>
+  `;
+  content.appendChild(div);
+
+  div.querySelector(`#rayText_${index}`).addEventListener('input', e => { raySettings[index].text = e.target.value; rebuild(); });
+  div.querySelector(`#rayOffsetY_${index}`).addEventListener('input', e => { const v = e.target.value.trim(); raySettings[index].offsetY = v === '' ? null : parseFloat(v); rebuild(); });
+  div.querySelector(`#rayHeightStart_${index}`).addEventListener('input', e => { const v = e.target.value.trim(); raySettings[index].heightStart = v === '' ? null : parseFloat(v); rebuild(); });
+  div.querySelector(`#rayHeightEnd_${index}`).addEventListener('input', e => { const v = e.target.value.trim(); raySettings[index].heightEnd = v === '' ? null : parseFloat(v); rebuild(); });
+  div.querySelector(`#rayTextOffset_${index}`).addEventListener('input', e => { const v = e.target.value.trim(); raySettings[index].textOffset = v === '' ? null : parseFloat(v); rebuild(); });
+  div.querySelector(`#rayAlign_${index}`).addEventListener('change', e => { raySettings[index].align = e.target.value; rebuild(); });
+}
+
 // === Сворачивание панели ===
 const uiPanel = document.getElementById('ui');
 document.getElementById('collapseBtn').addEventListener('click', () => uiPanel.classList.add('collapsed'));
@@ -323,7 +449,6 @@ function getCouplingGap() { return Math.max(0, numVal('couplingGap', 2)); }
 function getRayCount() { return Math.max(1, intVal('rayCount', 6)); }
 function getRayWidth() { return Math.max(0.5, numVal('rayWidth', 1.6)); }
 function getTextThickness() { return Math.max(0.5, numVal('textThickness', 2)); }
-function getTextOffset() { return Math.max(0, numVal('textOffset', 7)); }
 function getEndDiameter() {
   const el = document.getElementById('endDiameter');
   if (el && el.value.trim() !== '') return Math.max(0, parseFloat(el.value));
@@ -377,7 +502,7 @@ function makeRayMesh(start, end, rayWidth, thickness, endRadius) {
   const group = new THREE.Group();
   const box = new THREE.BoxGeometry(len, rayWidth, thickness);
   box.translate(len / 2, 0, 0);
-  const mat = new THREE.MeshStandardMaterial({ color: 0x00d2ff });
+  const mat = new THREE.MeshStandardMaterial({ color: 0x00d2ff, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(box, mat);
   mesh.rotation.z = angle;
   mesh.position.set(start.x, start.y, 0);
@@ -434,7 +559,7 @@ function addCylinderAt(group, p, radius, thickness, mat) {
   group.add(mesh);
 }
 
-// === Многоугольник ===
+// === Многоугольник: только полнотелый периметр ===
 function makePolygon(rayCount, gap, thickness, width, mat) {
   const group = new THREE.Group();
   const r = Math.max(0.1, gap);
@@ -527,21 +652,15 @@ async function rebuild() {
 
   const rayCount = getRayCount();
   const diameter = Math.max(1, numVal('diameter', 110));
-  const thickness = Math.max(0.5, numVal('thickness', 2));
+  const thickness = Math.max(0.5, numVal('thickness', 1.2));
   const rayWidth = getRayWidth();
   const textThickness = getTextThickness();
   const endDiameter = getEndDiameter();
   const endRadius = endDiameter / 2;
-  const textOffset = getTextOffset();
   const direction = document.getElementById('direction').value;
-  const text = document.getElementById('defaultText').value || '';
-  const heightStart = numVal('heightStart', 16);
-  const heightEnd = numVal('heightEnd', 8);
-  const align = document.getElementById('align').value;
-  const offsetY = numVal('offsetY', 0);
   const coupling = getCoupling();
   const fontName = document.getElementById('font').value;
-  const mat = new THREE.MeshStandardMaterial({ color: 0x00d2ff, roughness: 0.3 });
+  const mat = new THREE.MeshStandardMaterial({ color: 0x00d2ff, roughness: 0.3, side: THREE.DoubleSide });
 
   for (let i = 0; i < rayCount; i++) {
     const g = getRayGeometry(i, rayCount, diameter);
@@ -549,26 +668,39 @@ async function rebuild() {
     const end = new THREE.Vector3(g.ex, g.ey, 0);
     const rayGroup = makeRayMesh(start, end, rayWidth, thickness, endRadius);
     if (rayGroup) snowflakeGroup.add(rayGroup);
+
+    const eff = getEffectiveRaySettings(i);
+    const text = eff.text || '';
     if (!text) continue;
 
     const rayLen = g.rayLength;
-    const off = Math.min(textOffset, rayLen * 0.9);
+    const off = Math.min(eff.textOffset, rayLen * 0.9);
     const targetTextLen = Math.max(1, rayLen - off);
     const textCenterX = off + targetTextLen / 2;
 
-    const textGeo = await makeTextGeometry(text, targetTextLen, heightStart, heightEnd, textThickness, align, fontName);
+    const textGeo = await makeTextGeometry(text, targetTextLen, eff.heightStart, eff.heightEnd, textThickness, eff.align, fontName);
     if (token !== rebuildToken) return;
     if (!textGeo) continue;
 
-    const avgH = (heightStart + heightEnd) / 2;
+    const avgH = (eff.heightStart + eff.heightEnd) / 2;
     let yShift = 0;
-    if (align === 'bottom') yShift = -avgH / 3 - offsetY;
-    else if (align === 'middle') yShift = -offsetY;
-    else yShift = avgH / 2 - offsetY;
+    if (eff.align === 'bottom') yShift = -avgH / 3 - eff.offsetY;
+    else if (eff.align === 'middle') yShift = -eff.offsetY;
+    else yShift = avgH / 2 - eff.offsetY;
 
     const textMesh = new THREE.Mesh(textGeo, mat);
-    textMesh.position.y = yShift;
-    if (direction === 'edgeToCenter') textMesh.rotation.y = Math.PI;
+
+    // Для centerToEdge: текст отзеркален по Y при взгляде с лицевой стороны.
+    // Поворачиваем на 180° вокруг X (переворачивает Y и Z) и инвертируем yShift,
+    // чтобы выравнивание bottom/middle/top осталось корректным.
+    // Для edgeToCenter: поворот на 180° вокруг Y (разворачивает строку по X, не трогает Y) — уже работает правильно.
+    if (direction === 'edgeToCenter') {
+      textMesh.rotation.y = Math.PI;
+      textMesh.position.y = yShift;
+    } else {
+      textMesh.rotation.x = Math.PI;
+      textMesh.position.y = -yShift;
+    }
     textMesh.position.x = textCenterX;
 
     const textGroup = new THREE.Group();
@@ -617,6 +749,7 @@ document.getElementById('direction').addEventListener('change', () => {
 document.getElementById('rayCount').addEventListener('change', () => {
   const rc = document.getElementById('rayCount');
   if (getCoupling() === 'tangent' && parseInt(rc.value) < 3) rc.value = 3;
+  initRaySettings(getRayCount());
   rebuild();
 });
 
@@ -650,6 +783,7 @@ animate();
     probe.geometry.dispose();
     fontLoaded = true;
     exportBtn.disabled = false;
+    initRaySettings(getRayCount());
     statusEl.textContent = 'Готово';
     rebuild();
   } catch (e) {
