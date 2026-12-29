@@ -133,7 +133,6 @@
     <input type="number" id="rayWidth" min="0.5" max="30" value="1.6" step="0.1">
     <label>Толщина надписей (мм):</label>
     <input type="number" id="textThickness" min="0.5" max="20" value="2" step="0.5">
-    <div style="font-size:11px;color:#7a8ba0;margin-top:2px;">При включённой галочке «Толщина букв меняется с высотой» толщина букв = толщина снежинки (как у лучей). При выключенной — это значение.</div>
     <label>Диаметр кругляшков (мм):</label>
     <input type="number" id="endDiameter" min="0" max="40" value="2.6" step="0.2">
     <label>Отступ текста от начала луча (мм):</label>
@@ -142,10 +141,6 @@
     <input type="number" id="heightStart" min="1" max="50" value="16" step="0.5">
     <label>Высота надписи в конце (мм):</label>
     <input type="number" id="heightEnd" min="1" max="50" value="8" step="0.5">
-    <div class="row">
-      <input type="checkbox" id="thickScale" checked>
-      <label for="thickScale">Толщина букв меняется с высотой</label>
-    </div>
     <label>Выравнивание:</label>
     <select id="align">
       <option value="bottom" selected>По низу</option>
@@ -228,15 +223,10 @@ const exportBtn = document.getElementById('exportBtn');
 const statusEl = document.getElementById('status');
 
 // === Шрифты ===
-// Roboto Regular — из 7dir/json-fonts (единственный кириллический там)
 const ROBOTO_URL = 'https://cdn.jsdelivr.net/gh/7dir/json-fonts@master/fonts/cyrillic/roboto/Roboto_Regular.json';
-// KIAI2021/typeface.json-FONTS: файлы лежат в batch-XX/Name.json
-// (см. fonts-catalog.json — там для каждого шрифта указаны name и batch)
 const KIAI_BASE = 'https://cdn.jsdelivr.net/gh/KIAI2021/typeface.json-FONTS@main/';
 const FALLBACK_FONT = 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/fonts/helvetiker_regular.typeface.json';
 
-// Соответствие: имя в select → (batch, имя файла)
-// Взято из fonts-catalog.json
 const FONT_PATHS = {
   'OpenSans-Regular':   { batch: 'batch-21', name: 'OpenSans-Regular' },
   'OpenSans-Bold':      { batch: 'batch-21', name: 'OpenSans-Bold' },
@@ -254,7 +244,6 @@ const loader = new FontLoader();
 
 function loadFontByName(name, onSuccess, onError) {
   if (fontCache[name]) { onSuccess(fontCache[name]); return; }
-
   let url;
   if (name === 'Roboto_Regular') {
     url = ROBOTO_URL;
@@ -263,7 +252,6 @@ function loadFontByName(name, onSuccess, onError) {
     if (!info) { addError(`Неизвестный шрифт: ${name}`); onError(new Error('unknown font')); return; }
     url = `${KIAI_BASE}${info.batch}/${info.name}.json`;
   }
-
   statusEl.textContent = `Загрузка ${name}...`;
   loader.load(url,
     (f) => { fontCache[name] = f; onSuccess(f); },
@@ -354,15 +342,23 @@ function getAngle(rayCount, i) { return (i * 2 * Math.PI / rayCount) - Math.PI /
 function getRayGeometry(i, rayCount, diameter) {
   const mode = getCoupling();
   const gap = getCouplingGap();
+  const rayWidth = getRayWidth();
   const angle = getAngle(rayCount, i);
   if (mode === 'center') {
     const len = diameter / 2;
     return { sx: 0, sy: 0, ex: len * Math.cos(angle), ey: len * Math.sin(angle), textAngle: angle, rayLength: len };
   }
   if (mode === 'polygon') {
-    const innerR = diameter * 0.08;
+    const innerR = Math.max(0, gap - rayWidth);
     const len = diameter / 2 - innerR;
-    return { sx: innerR * Math.cos(angle), sy: innerR * Math.sin(angle), ex: (innerR + len) * Math.cos(angle), ey: (innerR + len) * Math.sin(angle), textAngle: angle, rayLength: len };
+    return {
+      sx: innerR * Math.cos(angle),
+      sy: innerR * Math.sin(angle),
+      ex: (innerR + len) * Math.cos(angle),
+      ey: (innerR + len) * Math.sin(angle),
+      textAngle: angle,
+      rayLength: len
+    };
   }
   const innerR = diameter * 0.1;
   const L = diameter / 2 - innerR;
@@ -404,8 +400,72 @@ function makeRayMesh(start, end, rayWidth, thickness, endRadius) {
   return group;
 }
 
+function addQuad(group, c1, c2, c3, c4, z1, z2, z3, z4, mat) {
+  const geo = new THREE.BufferGeometry();
+  const verts = new Float32Array([
+    c1.x, c1.y, z1,
+    c2.x, c2.y, z2,
+    c3.x, c3.y, z3,
+    c1.x, c1.y, z1,
+    c3.x, c3.y, z3,
+    c4.x, c4.y, z4
+  ]);
+  geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+  geo.computeVertexNormals();
+  group.add(new THREE.Mesh(geo, mat));
+}
+
+function addPrismBetween(group, p1, p2, width, thickness, mat) {
+  const dx = p2.x - p1.x, dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) return;
+  const nx = -dy / len, ny = dx / len;
+  const hw = width / 2;
+  const c1 = { x: p1.x + nx * hw, y: p1.y + ny * hw };
+  const c2 = { x: p1.x - nx * hw, y: p1.y - ny * hw };
+  const c3 = { x: p2.x - nx * hw, y: p2.y - ny * hw };
+  const c4 = { x: p2.x + nx * hw, y: p2.y + ny * hw };
+  const zTop = thickness / 2, zBot = -thickness / 2;
+  addQuad(group, c1, c2, c3, c4, zTop, zTop, zTop, zTop, mat);
+  addQuad(group, c1, c2, c3, c4, zBot, zBot, zBot, zBot, mat);
+  addQuad(group, c1, c2, c2, c1, zTop, zTop, zBot, zBot, mat);
+  addQuad(group, c2, c3, c3, c2, zTop, zTop, zBot, zBot, mat);
+  addQuad(group, c3, c4, c4, c3, zTop, zTop, zBot, zBot, mat);
+  addQuad(group, c4, c1, c1, c4, zTop, zTop, zBot, zBot, mat);
+}
+
+function addCylinderAt(group, p, radius, thickness, mat) {
+  const cyl = new THREE.CylinderGeometry(radius, radius, thickness, 24);
+  cyl.rotateX(Math.PI / 2);
+  const mesh = new THREE.Mesh(cyl, mat);
+  mesh.position.set(p.x, p.y, 0);
+  group.add(mesh);
+}
+
+// === Многоугольник: периметр из параллелепипедов (рёбра) и цилиндров (вершины) ===
+function makePolygon(rayCount, gap, thickness, width, mat) {
+  const group = new THREE.Group();
+  const r = Math.max(0.1, gap);
+  const R = r / Math.cos(Math.PI / rayCount);
+  const verts = [];
+  for (let j = 0; j < rayCount; j++) {
+    const theta = (j * 2 * Math.PI / rayCount) - Math.PI / 2 - Math.PI / rayCount;
+    verts.push({ x: R * Math.cos(theta), y: R * Math.sin(theta) });
+  }
+  for (let j = 0; j < rayCount; j++) {
+    const p1 = verts[j];
+    const p2 = verts[(j + 1) % rayCount];
+    addPrismBetween(group, p1, p2, width, thickness, mat);
+  }
+  const vertexRadius = width / 2;
+  for (let j = 0; j < rayCount; j++) {
+    addCylinderAt(group, verts[j], vertexRadius, thickness, mat);
+  }
+  return group;
+}
+
 // === Текст ===
-function makeTextGeometry(chars, targetTextLen, heightStart, heightEnd, thickness, textThickness, align, thickScale) {
+function makeTextGeometry(chars, targetTextLen, heightStart, heightEnd, textThickness, align) {
   if (!chars || !font) return null;
   const geo = new TextGeometry(chars, {
     font: font, size: 1, depth: 1, curveSegments: 8, bevelEnabled: false
@@ -419,7 +479,7 @@ function makeTextGeometry(chars, targetTextLen, heightStart, heightEnd, thicknes
   if (width < 1e-6 || height < 1e-6 || zRange < 1e-9) return null;
 
   const xScale = targetTextLen / width;
-  const zScale = (thickScale ? thickness : textThickness) / zRange;
+  const zScale = textThickness / zRange;
 
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -459,7 +519,8 @@ function rebuild() {
   const thickness = Math.max(0.5, numVal('thickness', 2));
   const rayWidth = getRayWidth();
   const textThickness = getTextThickness();
-  const endRadius = getEndDiameter() / 2;
+  const endDiameter = getEndDiameter();
+  const endRadius = endDiameter / 2;
   const textOffset = getTextOffset();
   const direction = document.getElementById('direction').value;
   const text = document.getElementById('defaultText').value || '';
@@ -467,7 +528,7 @@ function rebuild() {
   const heightEnd = numVal('heightEnd', 8);
   const align = document.getElementById('align').value;
   const offsetY = numVal('offsetY', 0);
-  const thickScale = document.getElementById('thickScale').checked;
+  const coupling = getCoupling();
   const mat = new THREE.MeshStandardMaterial({ color: 0x00d2ff, roughness: 0.3 });
 
   for (let i = 0; i < rayCount; i++) {
@@ -483,7 +544,7 @@ function rebuild() {
     const targetTextLen = Math.max(1, rayLen - off);
     const textCenterX = off + targetTextLen / 2;
 
-    const textGeo = makeTextGeometry(text, targetTextLen, heightStart, heightEnd, thickness, textThickness, align, thickScale);
+    const textGeo = makeTextGeometry(text, targetTextLen, heightStart, heightEnd, textThickness, align);
     if (!textGeo) continue;
 
     const avgH = (heightStart + heightEnd) / 2;
@@ -503,6 +564,12 @@ function rebuild() {
     textGroup.position.set(g.sx, g.sy, 0);
     snowflakeGroup.add(textGroup);
   }
+
+  if (coupling === 'polygon') {
+    const polyGroup = makePolygon(rayCount, getCouplingGap(), thickness, endDiameter, mat);
+    snowflakeGroup.add(polyGroup);
+  }
+
   statusEl.textContent = `Лучей: ${rayCount}, диаметр: ${diameter} мм`;
 }
 
@@ -520,18 +587,26 @@ exportBtn.addEventListener('click', () => {
 });
 
 // === Реакция на изменения ===
-['defaultText','direction','coupling','couplingGap','diameter','thickness','rayWidth','textThickness','endDiameter','textOffset','heightStart','heightEnd','align','offsetY','screenDiagonalIn'].forEach(id => {
+['defaultText','coupling','couplingGap','diameter','thickness','rayWidth','textThickness','endDiameter','textOffset','heightStart','heightEnd','align','offsetY','screenDiagonalIn'].forEach(id => {
   const el = document.getElementById(id);
   if (el) { el.addEventListener('input', rebuild); el.addEventListener('change', rebuild); }
 });
-document.getElementById('thickScale').addEventListener('change', rebuild);
+
+document.getElementById('direction').addEventListener('change', () => {
+  const hs = document.getElementById('heightStart');
+  const he = document.getElementById('heightEnd');
+  const tmp = hs.value;
+  hs.value = he.value;
+  he.value = tmp;
+  rebuild();
+});
+
 document.getElementById('rayCount').addEventListener('change', () => {
   const rc = document.getElementById('rayCount');
   if (getCoupling() === 'tangent' && parseInt(rc.value) < 3) rc.value = 3;
   rebuild();
 });
 
-// === Смена шрифта ===
 document.getElementById('font').addEventListener('change', (e) => {
   const name = e.target.value;
   clearErrors();
