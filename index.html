@@ -616,7 +616,7 @@ function bridgeDetachedTextParts(geo, textMesh, textGroup, rayWidth, bridgeWidth
 
   const bodyMeshes = [];
   snowflakeGroup.traverse((object) => {
-    if (!object.isMesh || object.userData.isBridge) return;
+    if (!object.isMesh || object.userData.isBridge || object.userData.isRay) return;
     let ancestor = object.parent;
     while (ancestor && ancestor !== snowflakeGroup) {
       if (ancestor.userData.isTextGroup) return;
@@ -863,8 +863,10 @@ async function rebuild() {
     const end = new THREE.Vector3(g.ex, g.ey, 0);
     raySegments.push({ start, end });
     const rayGroup = makeRayMesh(start, end, rayWidth, thickness, i === 0 ? 0 : endRadius);
-    if (rayGroup) snowflakeGroup.add(rayGroup);
-    if (rayGroup) snowflakeGroup.add(rayGroup);
+    if (rayGroup) {
+      rayGroup.userData.isRay = true;
+      snowflakeGroup.add(rayGroup);
+    }
 
     if (i === 0) {
       const dx = g.ex - g.sx;
@@ -877,7 +879,9 @@ async function rebuild() {
           g.ey + (dy / length) * innerRadius,
           0
         );
-        snowflakeGroup.add(makeRingMesh(ringCenter, rayWidth, thickness, mat));
+        const ringMesh = makeRingMesh(ringCenter, rayWidth, thickness, mat);
+        ringMesh.userData.isRay = true;
+        snowflakeGroup.add(ringMesh);
       }
     }
 
