@@ -849,8 +849,12 @@ async function rebuild() {
     textGroup.add(textMesh);
     textGroup.rotation.z = g.textAngle;
     textGroup.position.set(g.sx, g.sy, 0);
-    bridgeDetachedTextParts(textGeo, textMesh, textGroup, raySegments, rayWidth, thickness);
     snowflakeGroup.add(textGroup);
+    try {
+      bridgeDetachedTextParts(textGeo, textMesh, textGroup, raySegments, rayWidth, thickness);
+    } catch (e) {
+      addError('Не удалось создать перемычки: ' + (e && e.message ? e.message : e));
+    }
   }
 
   if (coupling === 'polygon') {
