@@ -743,16 +743,47 @@ function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness,
         nearestBodyDistance,
         nearestSurface(point, bodyMeshes).distance
       );
+      if (nearestBodyDistance <= tolerance) break;
+    }
+
+    // Проверяем не только вершины: поверхность луча может пересекать
+    // середину треугольника буквы, оставаясь далеко от его вершин.
+    if (nearestBodyDistance > tolerance) {
+      const geometry = component.mesh.geometry;
+      const position = geometry.attributes.position;
+      const index = geometry.index;
+
+      for (const triangle of component.triangles) {
+        const ia = index ? index.getX(triangle * 3) : triangle * 3;
+        const ib = index ? index.getX(triangle * 3 + 1) : triangle * 3 + 1;
+        const ic = index ? index.getX(triangle * 3 + 2) : triangle * 3 + 2;
+
+        const a = new THREE.Vector3().fromBufferAttribute(position, ia).applyMatrix4(component.mesh.matrixWorld);
+        const b = new THREE.Vector3().fromBufferAttribute(position, ib).applyMatrix4(component.mesh.matrixWorld);
+        const c = new THREE.Vector3().fromBufferAttribute(position, ic).applyMatrix4(component.mesh.matrixWorld);
+        const samples = [
+          new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5),
+          new THREE.Vector3().addVectors(b, c).multiplyScalar(0.5),
+          new THREE.Vector3().addVectors(c, a).multiplyScalar(0.5),
+          new THREE.Vector3().add(a).add(b).add(c).multiplyScalar(1 / 3)
+        ];
+
+        for (const sample of samples) {
+          if (nearestSurface(sample, bodyMeshes).distance <= tolerance) {
+            nearestBodyDistance = 0;
+            break;
+          }
+        }
+        if (nearestBodyDistance <= tolerance) break;
+      }
     }
 
     // Если элемент уже касается луча или другого тела снежинки,
     // дополнительная перемычка ему не нужна.
-    const touchesBody = nearestBodyDistance <= tolerance;
-
-    if (!touchesBody) {
+    if (nearestBodyDistance > tolerance) {
       detachedComponents.push({ ...component, points });
     }
-    }
+  }
 
   if (!detachedComponents.length) return;
 
