@@ -730,20 +730,35 @@ function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness,
   const tolerance = Math.max(0.1, (rayWidth + (bridgeWidth || rayWidth)) / 2);
   const detachedComponents = [];
 
-  // Сначала определяем островки по расстоянию до лучей и прочего основного тела.
+  // Определяем, к чему островок ближе: к лучу или к другой части той же надписи.
+  // Так точки «Ё» не считаются уже присоединёнными к лучу, если рядом буква.
   for (const component of componentRecords) {
     const points = [...component.points.values()];
     if (!points.length) continue;
 
-    let touchesBody = false;
+    const ownTriangles = new Map([[component.mesh, new Set(component.triangles)]]);
+    const ownVertices = new Map([[component.mesh, component.vertexIndices]]);
+    let nearestBodyDistance = Infinity;
+    let nearestTextDistance = Infinity;
+
     for (const point of points) {
-      if (nearestSurface(point, bodyMeshes).distance <= tolerance) {
-        touchesBody = true;
-        break;
-      }
+      nearestBodyDistance = Math.min(
+        nearestBodyDistance,
+        nearestSurface(point, bodyMeshes).distance
+      );
+      nearestTextDistance = Math.min(
+        nearestTextDistance,
+        nearestSurface(point, [component.mesh], ownTriangles, ownVertices).distance
+      );
     }
 
-    if (!touchesBody) detachedComponents.push({ ...component, points });
+    const isCloserToSiblingText =
+      nearestTextDistance < nearestBodyDistance - 1e-4;
+    const touchesBody = nearestBodyDistance <= tolerance;
+
+    if (!touchesBody || isCloserToSiblingText) {
+      detachedComponents.push({ ...component, points });
+    }
   }
 
   if (!detachedComponents.length) return;
