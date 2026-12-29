@@ -36,8 +36,14 @@
   #ui input[type="checkbox"] { width: auto; margin-right: 6px; }
   .row { display: flex; align-items: center; margin-top: 8px; }
   .row label { margin: 0; display: inline; }
+  #stickyFooter {
+    position: sticky; bottom: 0;
+    background: rgba(22, 33, 62, 0.98);
+    padding-top: 8px; margin-top: 8px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
   #exportBtn, #shareBtn {
-    position: sticky; bottom: 0; margin-top: 8px; width: 100%; padding: 8px; font-size: 14px; font-weight: 600;
+    width: 100%; padding: 8px; font-size: 14px; font-weight: 600;
     color: #1a1a1a; background: #00d2ff; border: none; border-radius: 6px; cursor: pointer;
   }
   #shareBtn { background: #a0d8ef; }
@@ -93,13 +99,15 @@
   .ray-item { margin-bottom: 6px; }
   .ray-item h3 { margin: 0 0 4px 0; font-size: 12px; color: #a0d8ef; }
   .ray-item .info { font-size: 10px; color: #7a8ba0; margin-top: 4px; }
+  #flatBottomRow { display: flex; align-items: center; margin-top: 6px; }
+  #flatBottomRow label { margin: 0; display: inline; cursor: pointer; }
 </style>
 <script type="importmap">
 {
   "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
     "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
-    "three-text": "https://cdn.jsdelivr.net/npm/three-text@0.6.5/+esm"
+    "three-text": "https://esm.sh/three-text@0.6.5?external=three"
   }
 }
 </script>
@@ -142,6 +150,8 @@
       <option value="ShantellSans-Italic">Shantell Sans Italic</option>
       <option value="Unbounded">Unbounded</option>
     </select>
+    <label>Жирность шрифта (100–900):</label>
+    <input type="number" id="fontWeight" min="100" max="900" step="50" value="700">
     <label>Количество лучей:</label>
     <input type="number" id="rayCount" min="3" max="24" value="6" step="1">
     <label>Направление надписи:</label>
@@ -169,6 +179,8 @@
     <input type="number" id="textThickness" min="0.5" max="20" value="2" step="0.5">
     <label>Диаметр кругляшков (мм):</label>
     <input type="number" id="endDiameter" min="0" max="40" value="2.6" step="0.2">
+    <label>Диаметр отверстия кольца подвеса (мм):</label>
+    <input type="number" id="ringDiameter" min="0" max="60" value="3" step="0.2">
     <label>Отступ текста от начала луча (мм):</label>
     <input type="number" id="textOffset" min="0" max="50" value="7" step="0.5">
     <label>Высота надписи в начале (мм):</label>
@@ -188,6 +200,10 @@
       <option value="triangle" selected>Ближайшая точка на поверхности</option>
       <option value="vertex">Ближайшая вершина</option>
     </select>
+    <div id="flatBottomRow">
+      <input type="checkbox" id="flatBottom" checked>
+      <label for="flatBottom">Плоский низ (выровнять всё по базовой плоскости)</label>
+    </div>
     <label>Диагональ экрана (дюймы):</label>
     <input type="number" id="screenDiagonalIn" min="5" max="100" value="13.3" step="0.1">
     <div style="font-size:11px;color:#7a8ba0;margin-top:2px;">Оценка: <span id="diagEstimate">—</span>". Можно скорректировать вручную.</div>
@@ -197,8 +213,10 @@
     <div class="tab-bar" id="rayTabs"></div>
     <div class="ray-tab-content" id="rayContent"></div>
 
-    <button id="exportBtn" disabled>Скачать .STL</button>
-    <button id="shareBtn" type="button">Поделиться настройками</button>
+    <div id="stickyFooter">
+      <button id="exportBtn" disabled>Скачать .STL</button>
+      <button id="shareBtn" type="button">Поделиться настройками</button>
+    </div>
     <div id="status">Загрузка шрифта...</div>
   </div>
 </div>
@@ -245,9 +263,6 @@ errCollapseBtn.addEventListener('click', (e) => { e.stopPropagation(); errorBox.
 errIcon.addEventListener('click', () => { errorBox.classList.remove('collapsed'); });
 errorBox.addEventListener('click', () => { if (errorBox.classList.contains('collapsed')) errorBox.classList.remove('collapsed'); });
 
-// === Настройка three-text ===
-Text.setHarfBuzzPath('https://cdn.jsdelivr.net/npm/harfbuzzjs@0.4.0/hb.wasm');
-
 // === Шрифты с GitHub ===
 const RAW = 'https://raw.githubusercontent.com/Jabokryak/fonts/main/';
 const FONTS = {
@@ -278,12 +293,48 @@ const FONTS = {
   'Unbounded': RAW + 'Unbounded/Unbounded-VariableFont_wght.ttf'
 };
 
+// === Кеш загруженных шрифтов (ленивая загрузка) ===
+const fontCache = new Map();
+
+function getFontWeight() {
+  const el = document.getElementById('fontWeight');
+  if (!el) return 700;
+  const v = parseInt(el.value, 10);
+  if (!isFinite(v)) return 700;
+  return Math.min(900, Math.max(100, v));
+}
+
+function ensureFont(fontName, fontWeight) {
+  const key = FONTS[fontName] ? fontName : 'Roboto';
+  const weight = fontWeight || 700;
+  const cacheKey = `${key}@${weight}`;
+  if (fontCache.has(cacheKey)) return fontCache.get(cacheKey);
+  const fontUrl = FONTS[key];
+  const promise = (async () => {
+    try {
+      const probe = await Text.create({
+        text: 'A',
+        font: fontUrl,
+        size: 1,
+        fontVariations: { wght: weight, wdth: 100 }
+      });
+      probe.geometry.dispose();
+      return true;
+    } catch (e) {
+      addError(`Не удалось загрузить шрифт ${key} (wght=${weight}): ` + (e && e.message ? e.message : e));
+      return false;
+    }
+  })();
+  fontCache.set(cacheKey, promise);
+  return promise;
+}
+
 // === Передача параметров в ссылке ===
 const sharedControlIds = [
-  'defaultText', 'font', 'rayCount', 'direction', 'coupling', 'couplingGap',
+  'defaultText', 'font', 'fontWeight', 'rayCount', 'direction', 'coupling', 'couplingGap',
   'diameter', 'thickness', 'rayWidth', 'bridgeWidth', 'textThickness',
-  'endDiameter', 'textOffset', 'heightStart', 'heightEnd', 'align',
-  'offsetY', 'bridgeTargetMethod', 'screenDiagonalIn'
+  'endDiameter', 'ringDiameter', 'textOffset', 'heightStart', 'heightEnd', 'align',
+  'offsetY', 'bridgeTargetMethod', 'flatBottom', 'screenDiagonalIn'
 ];
 let pendingSharedRaySettings = null;
 
@@ -301,7 +352,12 @@ function base64UrlToBytes(value) {
 }
 async function encodeShareSettings() {
   const controls = {};
-  for (const id of sharedControlIds) controls[id] = document.getElementById(id).value;
+  for (const id of sharedControlIds) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    if (el.type === 'checkbox') controls[id] = { __checkbox: true, checked: el.checked };
+    else controls[id] = el.value;
+  }
   const settings = { controls, raySettings };
   const bytes = new TextEncoder().encode(JSON.stringify(settings));
 
@@ -331,9 +387,15 @@ async function restoreShareSettings() {
 
     const settings = JSON.parse(json);
     for (const [id, value] of Object.entries(settings.controls || {})) {
-      if (!sharedControlIds.includes(id) || typeof value !== 'string') continue;
+      if (!sharedControlIds.includes(id)) continue;
       const el = document.getElementById(id);
       if (!el) continue;
+      if (el.type === 'checkbox') {
+        if (value && typeof value === 'object' && value.__checkbox) el.checked = !!value.checked;
+        else if (typeof value === 'boolean') el.checked = value;
+        continue;
+      }
+      if (typeof value !== 'string') continue;
       if (el.tagName === 'SELECT' && !Array.from(el.options).some(option => option.value === value)) continue;
       el.value = value;
     }
@@ -382,7 +444,6 @@ function initRaySettings(count) {
     });
   }
   renderRayTabs();
-  renderRaySettings(0);
 }
 
 function applyPendingSharedRaySettings() {
@@ -400,10 +461,10 @@ function applyPendingSharedRaySettings() {
     };
   });
   pendingSharedRaySettings = null;
-  renderRayTabs();
+  renderRaySettings(0);
 }
 
-function getEffectiveRaySettings(index) {
+function getEffectiveRaySettings(index, firstCache) {
   const globalText = document.getElementById('defaultText').value || '';
   const globalOffsetY = numVal('offsetY', 0);
   const globalHeightStart = numVal('heightStart', 16);
@@ -411,10 +472,12 @@ function getEffectiveRaySettings(index) {
   const globalAlign = document.getElementById('align').value;
   const globalTextOffset = numVal('textOffset', 7);
 
-  const s = raySettings[index] || { text: '', offsetY: null, heightStart: null, heightEnd: null, align: null, textOffset: null };
+  const s = raySettings[index] || {
+    text: '', offsetY: null, heightStart: null, heightEnd: null, align: null, textOffset: null
+  };
 
-  if (index === 0) {
-    return {
+  if (index === 0 || !firstCache) {
+    const res = {
       text: s.text || globalText,
       offsetY: s.offsetY !== null ? s.offsetY : globalOffsetY,
       heightStart: s.heightStart !== null ? s.heightStart : globalHeightStart,
@@ -422,8 +485,10 @@ function getEffectiveRaySettings(index) {
       align: s.align !== null ? s.align : globalAlign,
       textOffset: s.textOffset !== null ? s.textOffset : globalTextOffset
     };
+    if (index === 0 && firstCache) firstCache.value = res;
+    return res;
   }
-  const first = getEffectiveRaySettings(0);
+  const first = firstCache.value || getEffectiveRaySettings(0, firstCache);
   return {
     text: s.text || first.text,
     offsetY: s.offsetY !== null ? s.offsetY : first.offsetY,
@@ -454,14 +519,19 @@ function renderRayTabs() {
 function renderRaySettings(index) {
   const content = document.getElementById('rayContent');
   content.innerHTML = '';
-  const s = raySettings[index] || { text: '', offsetY: null, heightStart: null, heightEnd: null, align: null, textOffset: null };
+  if (!raySettings[index]) {
+    raySettings[index] = {
+      text: '', offsetY: null, heightStart: null, heightEnd: null, align: null, textOffset: null
+    };
+  }
+  const s = raySettings[index];
 
   const div = document.createElement('div');
   div.className = 'ray-item';
   div.innerHTML = `
     <h3>Луч ${index + 1}</h3>
     <label>Надпись (пусто — как на первом луче):</label>
-    <input type="text" id="rayText_${index}" value="${s.text}" placeholder="Оставьте пустым для общей">
+    <input type="text" id="rayText_${index}" value="${escapeAttr(s.text)}" placeholder="Оставьте пустым для общей">
     <label>Смещение вверх/вниз (мм):</label>
     <input type="number" id="rayOffsetY_${index}" value="${s.offsetY !== null ? s.offsetY : ''}" placeholder="По умолч." step="0.5">
     <label>Высота в начале (мм):</label>
@@ -480,12 +550,23 @@ function renderRaySettings(index) {
   `;
   content.appendChild(div);
 
-  div.querySelector(`#rayText_${index}`).addEventListener('input', e => { raySettings[index].text = e.target.value; rebuild(); });
-  div.querySelector(`#rayOffsetY_${index}`).addEventListener('input', e => { const v = e.target.value.trim(); raySettings[index].offsetY = v === '' ? null : parseFloat(v); rebuild(); });
-  div.querySelector(`#rayHeightStart_${index}`).addEventListener('input', e => { const v = e.target.value.trim(); raySettings[index].heightStart = v === '' ? null : parseFloat(v); rebuild(); });
-  div.querySelector(`#rayHeightEnd_${index}`).addEventListener('input', e => { const v = e.target.value.trim(); raySettings[index].heightEnd = v === '' ? null : parseFloat(v); rebuild(); });
-  div.querySelector(`#rayTextOffset_${index}`).addEventListener('input', e => { const v = e.target.value.trim(); raySettings[index].textOffset = v === '' ? null : parseFloat(v); rebuild(); });
-  div.querySelector(`#rayAlign_${index}`).addEventListener('change', e => { raySettings[index].align = e.target.value; rebuild(); });
+  const setNum = (key, value) => {
+    const v = value.trim();
+    s[key] = v === '' ? null : parseFloat(v);
+    if (s[key] !== null && !isFinite(s[key])) s[key] = null;
+    rebuild();
+  };
+
+  div.querySelector(`#rayText_${index}`).addEventListener('input', e => { s.text = e.target.value; rebuild(); });
+  div.querySelector(`#rayOffsetY_${index}`).addEventListener('input', e => setNum('offsetY', e.target.value));
+  div.querySelector(`#rayHeightStart_${index}`).addEventListener('input', e => setNum('heightStart', e.target.value));
+  div.querySelector(`#rayHeightEnd_${index}`).addEventListener('input', e => setNum('heightEnd', e.target.value));
+  div.querySelector(`#rayTextOffset_${index}`).addEventListener('input', e => setNum('textOffset', e.target.value));
+  div.querySelector(`#rayAlign_${index}`).addEventListener('change', e => { s.align = e.target.value; rebuild(); });
+}
+
+function escapeAttr(str) {
+  return String(str).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 // === Сворачивание панели ===
@@ -549,10 +630,27 @@ function getBridgeWidth() {
 function getTextThickness() { return Math.max(0.5, numVal('textThickness', 2)); }
 function getEndDiameter() {
   const el = document.getElementById('endDiameter');
-  if (el && el.value.trim() !== '') return Math.max(0, parseFloat(el.value));
+  if (el && el.value.trim() !== '') {
+    const v = parseFloat(el.value);
+    if (isFinite(v)) return Math.max(0, v);
+  }
   return getRayWidth() * 0.8 + 1;
 }
-function getAngle(rayCount, i) { return (i * 2 * Math.PI / rayCount) - Math.PI / 2; }
+function getRingDiameter() {
+  const el = document.getElementById('ringDiameter');
+  if (el && el.value.trim() !== '') {
+    const v = parseFloat(el.value);
+    if (isFinite(v)) return Math.max(0, v);
+  }
+  return 3;
+}
+function getFlatBottom() {
+  const el = document.getElementById('flatBottom');
+  return !!(el && el.checked);
+}
+
+// === Первый луч — вертикально сверху (12 часов) ===
+function getAngle(rayCount, i) { return (i * 2 * Math.PI / rayCount) + Math.PI / 2; }
 
 function getRayGeometry(i, rayCount, diameter) {
   const mode = getCoupling();
@@ -577,7 +675,7 @@ function getRayGeometry(i, rayCount, diameter) {
   }
   const innerR = diameter * 0.1;
   const L = diameter / 2 - innerR;
-  const phi0 = -Math.PI / 2;
+  const phi0 = Math.PI / 2;
   let px = innerR * Math.cos(phi0);
   let py = innerR * Math.sin(phi0);
   for (let k = 1; k <= i; k++) {
@@ -591,14 +689,15 @@ function getRayGeometry(i, rayCount, diameter) {
   return { sx: px, sy: py, ex, ey, textAngle: phi, rayLength: L };
 }
 
-// === Луч ===
+// === Луч (с сегментацией вдоль длины для vertex-метода) ===
 function makeRayMesh(start, end, rayWidth, thickness, endRadius) {
   const dx = end.x - start.x, dy = end.y - start.y;
   const len = Math.hypot(dx, dy);
   if (len < 1e-6) return null;
   const angle = Math.atan2(dy, dx);
   const group = new THREE.Group();
-  const box = new THREE.BoxGeometry(len, rayWidth, thickness);
+  const segments = Math.max(2, Math.ceil(len / 4));
+  const box = new THREE.BoxGeometry(len, rayWidth, thickness, segments, 1, 1);
   box.translate(len / 2, 0, 0);
   const mat = new THREE.MeshStandardMaterial({ color: 0x00d2ff, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(box, mat);
@@ -606,7 +705,7 @@ function makeRayMesh(start, end, rayWidth, thickness, endRadius) {
   mesh.position.set(start.x, start.y, 0);
   group.add(mesh);
   if (endRadius > 0) {
-    const cyl = new THREE.CylinderGeometry(endRadius, endRadius, thickness, 24);
+    const cyl = new THREE.CylinderGeometry(endRadius, endRadius, thickness, 24, 4);
     cyl.rotateX(Math.PI / 2);
     const cylMesh = new THREE.Mesh(cyl, mat);
     cylMesh.position.set(end.x, end.y, 0);
@@ -649,7 +748,7 @@ function addPrismBetween(group, p1, p2, width, thickness, mat) {
   addQuad(group, c4, c1, c1, c4, zTop, zTop, zBot, zBot, mat);
 }
 
-// === 2D-контакт треугольников: проверка всей площади, а не только вершин ===
+// === 2D-контакт треугольников ===
 function orient2D(a, b, c) {
   return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 }
@@ -706,6 +805,88 @@ function triangleDistanceXY(a, b) {
   return best;
 }
 
+// === Пространственная сетка по треугольникам (2D) ===
+function buildTriangleGrid(triangles, cellSize) {
+  const grid = new Map();
+  const key = (cx, cy) => cx + ',' + cy;
+  for (let ti = 0; ti < triangles.length; ti++) {
+    const tri = triangles[ti];
+    const minX = Math.min(tri[0].x, tri[1].x, tri[2].x);
+    const maxX = Math.max(tri[0].x, tri[1].x, tri[2].x);
+    const minY = Math.min(tri[0].y, tri[1].y, tri[2].y);
+    const maxY = Math.max(tri[0].y, tri[1].y, tri[2].y);
+    const cx0 = Math.floor(minX / cellSize), cx1 = Math.floor(maxX / cellSize);
+    const cy0 = Math.floor(minY / cellSize), cy1 = Math.floor(maxY / cellSize);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const k = key(cx, cy);
+        let cell = grid.get(k);
+        if (!cell) { cell = []; grid.set(k, cell); }
+        cell.push(ti);
+      }
+    }
+  }
+  return { grid, cellSize, key };
+}
+
+function queryTriangleGrid(gridInfo, minX, maxX, minY, maxY) {
+  const { grid, cellSize, key } = gridInfo;
+  const cx0 = Math.floor(minX / cellSize), cx1 = Math.floor(maxX / cellSize);
+  const cy0 = Math.floor(minY / cellSize), cy1 = Math.floor(maxY / cellSize);
+  const seen = new Set();
+  const result = [];
+  for (let cx = cx0; cx <= cx1; cx++) {
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const cell = grid.get(key(cx, cy));
+      if (!cell) continue;
+      for (const ti of cell) {
+        if (!seen.has(ti)) { seen.add(ti); result.push(ti); }
+      }
+    }
+  }
+  return result;
+}
+
+// === Пространственный ключ вершины ===
+function vertexSpatialKey(v) {
+  return Math.round(v.x * 10000) + ',' + Math.round(v.y * 10000) + ',' + Math.round(v.z * 10000);
+}
+
+// === Выравнивание по базовой плоскости (плоский низ) ===
+function applyFlatBottom(rootGroup, thickness) {
+  const targetMinZ = -thickness / 2;
+  rootGroup.updateMatrixWorld(true);
+  const meshes = [];
+  rootGroup.traverse(object => {
+    if (!object.isMesh) return;
+    let cur = object;
+    let isBridge = false;
+    while (cur) {
+      if (cur.userData && cur.userData.isBridge) { isBridge = true; break; }
+      if (cur === rootGroup) break;
+      cur = cur.parent;
+    }
+    if (!isBridge) meshes.push(object);
+  });
+
+  for (const mesh of meshes) {
+    const geometry = mesh.geometry;
+    if (!geometry) continue;
+    const position = geometry.attributes.position;
+    if (!position) continue;
+    let worldMinZ = Infinity;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < position.count; i++) {
+      v.fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld);
+      if (v.z < worldMinZ) worldMinZ = v.z;
+    }
+    if (!isFinite(worldMinZ)) continue;
+    const delta = targetMinZ - worldMinZ;
+    mesh.position.z += delta;
+    mesh.updateMatrixWorld(true);
+  }
+}
+
 // === Поиск и соединение отдельно стоящих элементов ===
 function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness, method) {
   rootGroup.updateMatrixWorld(true);
@@ -715,8 +896,9 @@ function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness,
 
   const hasAncestorFlag = (object, flag) => {
     let current = object;
-    while (current && current !== rootGroup) {
+    while (current) {
       if (current.userData && current.userData[flag]) return true;
+      if (current === rootGroup) break;
       current = current.parent;
     }
     return false;
@@ -759,7 +941,7 @@ function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness,
       const x = position.getX(vertexIndex);
       const y = position.getY(vertexIndex);
       const z = position.getZ(vertexIndex);
-      return `${Math.round(x * 10000)},${Math.round(y * 10000)},${Math.round(z * 10000)}`;
+      return Math.round(x * 10000) + ',' + Math.round(y * 10000) + ',' + Math.round(z * 10000);
     };
     const find = i => {
       while (parent[i] !== i) {
@@ -807,11 +989,22 @@ function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness,
 
     for (const component of components.values()) {
       component.worldTriangles = component.triangles.map(triangle => triangleWorld(mesh, triangle));
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const tri of component.worldTriangles) {
+        for (const p of tri) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+      }
+      component.aabb = { minX, maxX, minY, maxY };
       componentRecords.push(component);
     }
   }
 
   const bodyTriangles = [];
+  const bodyTriangleSource = [];
   for (const mesh of bodyMeshes) {
     const geometry = mesh.geometry;
     const position = geometry.attributes.position;
@@ -820,17 +1013,48 @@ function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness,
     const count = Math.floor((index ? index.count : position.count) / 3);
     for (let triangle = 0; triangle < count; triangle++) {
       bodyTriangles.push(triangleWorld(mesh, triangle));
+      bodyTriangleSource.push({ mesh, triangle });
     }
   }
+  if (!bodyTriangles.length) return;
 
-  // Проверяем геометрическое пересечение в проекции XY.
-  // Так ножка буквы, лежащая на луче, связывает с ним всю компоненту,
-  // даже если ближайшая к лучу вершина находится далеко от места контакта.
+  let bodyMinX = Infinity, bodyMaxX = -Infinity, bodyMinY = Infinity, bodyMaxY = -Infinity;
+  for (const tri of bodyTriangles) {
+    for (const p of tri) {
+      if (p.x < bodyMinX) bodyMinX = p.x;
+      if (p.x > bodyMaxX) bodyMaxX = p.x;
+      if (p.y < bodyMinY) bodyMinY = p.y;
+      if (p.y > bodyMaxY) bodyMaxY = p.y;
+    }
+  }
+  const bodySize = Math.max(bodyMaxX - bodyMinX, bodyMaxY - bodyMinY, 1);
+  const cellSize = Math.max(1, bodySize / 32);
+
+  const bodyGrid = buildTriangleGrid(bodyTriangles, cellSize);
+
   const contactTolerance = 0.12;
-  const touchesTriangles = (trianglesA, trianglesB, tolerance = contactTolerance) => {
-    for (const a of trianglesA) {
-      for (const b of trianglesB) {
-        if (triangleDistanceXY(a, b) <= tolerance) return true;
+  const touchesBody = (component) => {
+    for (const a of component.worldTriangles) {
+      const minX = Math.min(a[0].x, a[1].x, a[2].x) - contactTolerance;
+      const maxX = Math.max(a[0].x, a[1].x, a[2].x) + contactTolerance;
+      const minY = Math.min(a[0].y, a[1].y, a[2].y) - contactTolerance;
+      const maxY = Math.max(a[0].y, a[1].y, a[2].y) + contactTolerance;
+      const candidates = queryTriangleGrid(bodyGrid, minX, maxX, minY, maxY);
+      for (const ti of candidates) {
+        if (triangleDistanceXY(a, bodyTriangles[ti]) <= contactTolerance) return true;
+      }
+    }
+    return false;
+  };
+
+  const touchesComponent = (a, b) => {
+    if (a.aabb.maxX + contactTolerance < b.aabb.minX ||
+        b.aabb.maxX + contactTolerance < a.aabb.minX ||
+        a.aabb.maxY + contactTolerance < b.aabb.minY ||
+        b.aabb.maxY + contactTolerance < a.aabb.minY) return false;
+    for (const ta of a.worldTriangles) {
+      for (const tb of b.worldTriangles) {
+        if (triangleDistanceXY(ta, tb) <= contactTolerance) return true;
       }
     }
     return false;
@@ -838,18 +1062,16 @@ function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness,
 
   const attached = new Set();
   for (const component of componentRecords) {
-    if (touchesTriangles(component.worldTriangles, bodyTriangles)) attached.add(component);
+    if (touchesBody(component)) attached.add(component);
   }
 
-  // Распространяем связность через соприкасающиеся части надписей:
-  // цель островка может быть буквой, которая сама уже соединена с лучом.
   let changed = true;
   while (changed) {
     changed = false;
     for (const component of componentRecords) {
       if (attached.has(component)) continue;
       for (const connected of attached) {
-        if (touchesTriangles(component.worldTriangles, connected.worldTriangles)) {
+        if (touchesComponent(component, connected)) {
           attached.add(component);
           changed = true;
           break;
@@ -864,72 +1086,154 @@ function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness,
 
   if (!detachedComponents.length) return;
 
-  // Убираем из возможных целей все треугольники всех островков,
-  // чтобы перемычки не соединяли островки друг с другом.
-  const excludedTriangles = new Map();
-  const excludedVertices = new Map();
-  for (const component of detachedComponents) {
-    if (!excludedTriangles.has(component.mesh)) excludedTriangles.set(component.mesh, new Set());
-    if (!excludedVertices.has(component.mesh)) excludedVertices.set(component.mesh, new Set());
-    for (const triangle of component.triangles) excludedTriangles.get(component.mesh).add(triangle);
-    for (const vertexIndex of component.vertexIndices) excludedVertices.get(component.mesh).add(vertexIndex);
+  // Пространственные ключи вершин ВСЕХ островков (включая текущий) —
+  // чтобы исключить их из целей. Тело и соединённые с телом буквы — доступны.
+  const excludedVertexKeys = new Set();
+  for (const other of detachedComponents) {
+    for (const p of other.points) excludedVertexKeys.add(vertexSpatialKey(p));
   }
 
-  const targetMeshes = [...bodyMeshes, ...textMeshes];
-  const nearestSurface = pointWorld => {
+  // Сетка по вершинам ВСЕХ мешей (тело + текст), с исключением островков
+  const allVertexGrid = (() => {
+    const grid = new Map();
+    const key = (cx, cy) => cx + ',' + cy;
+    const verts = [];
+    const sourceMeshes = [...bodyMeshes, ...textMeshes];
+    for (const mesh of sourceMeshes) {
+      const geometry = mesh.geometry;
+      const position = geometry.attributes.position;
+      if (!position) continue;
+      for (let i = 0; i < position.count; i++) {
+        const p = new THREE.Vector3().fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld);
+        if (excludedVertexKeys.has(vertexSpatialKey(p))) continue;
+        verts.push(p);
+        const cx = Math.floor(p.x / cellSize), cy = Math.floor(p.y / cellSize);
+        const k = key(cx, cy);
+        let cell = grid.get(k);
+        if (!cell) { cell = []; grid.set(k, cell); }
+        cell.push(verts.length - 1);
+      }
+    }
+    return { grid, verts, cellSize, key };
+  })();
+
+  function nearestAnyVertex(pointWorld) {
     let bestDistance = Infinity;
     let bestPoint = null;
+    const tryRadius = (r) => {
+      const minX = pointWorld.x - r, maxX = pointWorld.x + r;
+      const minY = pointWorld.y - r, maxY = pointWorld.y + r;
+      const cx0 = Math.floor(minX / allVertexGrid.cellSize), cx1 = Math.floor(maxX / allVertexGrid.cellSize);
+      const cy0 = Math.floor(minY / allVertexGrid.cellSize), cy1 = Math.floor(maxY / allVertexGrid.cellSize);
+      const seen = new Set();
+      for (let cx = cx0; cx <= cx1; cx++) {
+        for (let cy = cy0; cy <= cy1; cy++) {
+          const cell = allVertexGrid.grid.get(allVertexGrid.key(cx, cy));
+          if (!cell) continue;
+          for (const vi of cell) {
+            if (seen.has(vi)) continue;
+            seen.add(vi);
+            const p = allVertexGrid.verts[vi];
+            const d = pointWorld.distanceTo(p);
+            if (d < bestDistance) { bestDistance = d; bestPoint = p.clone(); }
+          }
+        }
+      }
+    };
+    let radius = Math.max(1, bodySize * 0.25);
+    while (bestDistance === Infinity && radius <= bodySize * 2) {
+      tryRadius(radius);
+      if (bestDistance === Infinity) radius *= 2;
+    }
+    if (bestDistance < Infinity) tryRadius(bestDistance);
+    return { distance: bestDistance, point: bestPoint };
+  }
+
+  const nearestSurfaceForPoint = (pointWorld, excludedTrianglesByMesh, excludedVerticesByMesh) => {
+    let bestDistance = Infinity;
+    let bestPoint = null;
+
     const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
     const candidate = new THREE.Vector3();
 
-    for (const object of targetMeshes) {
-      const geometry = object.geometry;
+    const checkTriangle = (mesh, triangleIdx, position, index) => {
+      const excluded = excludedTrianglesByMesh.get(mesh);
+      if (excluded && excluded.has(triangleIdx)) return;
+      const ia = index ? index.getX(triangleIdx * 3) : triangleIdx * 3;
+      const ib = index ? index.getX(triangleIdx * 3 + 1) : triangleIdx * 3 + 1;
+      const ic = index ? index.getX(triangleIdx * 3 + 2) : triangleIdx * 3 + 2;
+      a.fromBufferAttribute(position, ia).applyMatrix4(mesh.matrixWorld);
+      b.fromBufferAttribute(position, ib).applyMatrix4(mesh.matrixWorld);
+      c.fromBufferAttribute(position, ic).applyMatrix4(mesh.matrixWorld);
+      new THREE.Triangle(a, b, c).closestPointToPoint(pointWorld, candidate);
+      const d = pointWorld.distanceTo(candidate);
+      if (d < bestDistance) { bestDistance = d; bestPoint = candidate.clone(); }
+    };
+
+    if (method === 'vertex') {
+      // Ищем ближайшую вершину среди ВСЕХ мешей, кроме островков.
+      // Тело и соединённые с телом буквы — допустимые цели.
+      const nearest = nearestAnyVertex(pointWorld);
+      if (nearest.point && nearest.distance > 1e-6) return nearest;
+      // fallback на triangle-метод ниже
+    }
+
+    let radius = Math.max(1, bodySize * 0.25);
+    let found = false;
+    while (!found && radius <= bodySize * 2) {
+      const candidates = queryTriangleGrid(bodyGrid,
+        pointWorld.x - radius, pointWorld.x + radius,
+        pointWorld.y - radius, pointWorld.y + radius);
+      if (candidates.length) {
+        found = true;
+        for (const ti of candidates) {
+          const src = bodyTriangleSource[ti];
+          checkTriangle(src.mesh, src.triangle, src.mesh.geometry.attributes.position, src.mesh.geometry.index);
+        }
+        if (bestDistance < radius) {
+          const candidates2 = queryTriangleGrid(bodyGrid,
+            pointWorld.x - bestDistance, pointWorld.x + bestDistance,
+            pointWorld.y - bestDistance, pointWorld.y + bestDistance);
+          for (const ti of candidates2) {
+            const src = bodyTriangleSource[ti];
+            checkTriangle(src.mesh, src.triangle, src.mesh.geometry.attributes.position, src.mesh.geometry.index);
+          }
+        }
+      } else radius *= 2;
+    }
+
+    for (const mesh of textMeshes) {
+      const geometry = mesh.geometry;
       const position = geometry.attributes.position;
       const index = geometry.index;
       if (!position) continue;
-
-      if (method === 'vertex') {
-        const excluded = excludedVertices.get(object);
-        for (let i = 0; i < position.count; i++) {
-          if (excluded && excluded.has(i)) continue;
-          candidate.fromBufferAttribute(position, i).applyMatrix4(object.matrixWorld);
-          const distance = pointWorld.distanceTo(candidate);
-          if (distance < bestDistance) {
-            bestDistance = distance;
-            bestPoint = candidate.clone();
-          }
-        }
-        continue;
-      }
-
       const triangleCount = Math.floor((index ? index.count : position.count) / 3);
-      const excluded = excludedTriangles.get(object);
+      const excluded = excludedTrianglesByMesh.get(mesh);
       for (let triangle = 0; triangle < triangleCount; triangle++) {
         if (excluded && excluded.has(triangle)) continue;
-        const ia = index ? index.getX(triangle * 3) : triangle * 3;
-        const ib = index ? index.getX(triangle * 3 + 1) : triangle * 3 + 1;
-        const ic = index ? index.getX(triangle * 3 + 2) : triangle * 3 + 2;
-        a.fromBufferAttribute(position, ia).applyMatrix4(object.matrixWorld);
-        b.fromBufferAttribute(position, ib).applyMatrix4(object.matrixWorld);
-        c.fromBufferAttribute(position, ic).applyMatrix4(object.matrixWorld);
-        new THREE.Triangle(a, b, c).closestPointToPoint(pointWorld, candidate);
-        const distance = pointWorld.distanceTo(candidate);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestPoint = candidate.clone();
-        }
+        checkTriangle(mesh, triangle, position, index);
       }
     }
+
     return { distance: bestDistance, point: bestPoint };
   };
 
   for (const component of detachedComponents) {
+    const excludedTrianglesByMesh = new Map();
+    const excludedVerticesByMesh = new Map();
+    for (const other of detachedComponents) {
+      if (!excludedTrianglesByMesh.has(other.mesh)) excludedTrianglesByMesh.set(other.mesh, new Set());
+      if (!excludedVerticesByMesh.has(other.mesh)) excludedVerticesByMesh.set(other.mesh, new Set());
+      for (const t of other.triangles) excludedTrianglesByMesh.get(other.mesh).add(t);
+      for (const v of other.vertexIndices) excludedVerticesByMesh.get(other.mesh).add(v);
+    }
+
     let bestDistance = Infinity;
     let bestSource = null;
     let bestTarget = null;
 
     for (const sourcePoint of component.points) {
-      const nearest = nearestSurface(sourcePoint);
+      const nearest = nearestSurfaceForPoint(sourcePoint, excludedTrianglesByMesh, excludedVerticesByMesh);
       if (nearest.point && nearest.distance < bestDistance) {
         bestDistance = nearest.distance;
         bestSource = sourcePoint;
@@ -969,17 +1273,18 @@ function addBridgesForDetachedParts(rootGroup, bridgeWidth, rayWidth, thickness,
 }
 
 function addCylinderAt(group, p, radius, thickness, mat) {
-  const cyl = new THREE.CylinderGeometry(radius, radius, thickness, 24);
+  const cyl = new THREE.CylinderGeometry(radius, radius, thickness, 24, 4);
   cyl.rotateX(Math.PI / 2);
   const mesh = new THREE.Mesh(cyl, mat);
   mesh.position.set(p.x, p.y, 0);
   group.add(mesh);
 }
 
-// === Кольцо на конце первого луча ===
-function makeRingMesh(center, rayWidth, thickness, mat) {
-  const innerRadius = rayWidth / 2;
+// === Кольцо на конце первого луча (Вариант B: ringDiameter = диаметр отверстия) ===
+function makeRingMesh(center, ringDiameter, rayWidth, thickness, mat) {
+  const innerRadius = ringDiameter / 2;
   const outerRadius = innerRadius + rayWidth;
+  if (innerRadius <= 0 || outerRadius <= innerRadius) return null;
   const shape = new THREE.Shape();
   shape.absarc(0, 0, outerRadius, 0, Math.PI * 2, false);
   const hole = new THREE.Path();
@@ -1001,7 +1306,7 @@ function makePolygon(rayCount, gap, thickness, width, mat) {
   const R = r / Math.cos(Math.PI / rayCount);
   const verts = [];
   for (let j = 0; j < rayCount; j++) {
-    const theta = (j * 2 * Math.PI / rayCount) - Math.PI / 2 - Math.PI / rayCount;
+    const theta = (j * 2 * Math.PI / rayCount) + Math.PI / 2 - Math.PI / rayCount;
     verts.push({ x: R * Math.cos(theta), y: R * Math.sin(theta) });
   }
   for (let j = 0; j < rayCount; j++) {
@@ -1011,18 +1316,19 @@ function makePolygon(rayCount, gap, thickness, width, mat) {
   return group;
 }
 
-// === Текст через three-text ===
-async function makeTextGeometry(chars, targetTextLen, heightStart, heightEnd, textThickness, align, fontName) {
+// === Текст через three-text (жирность — параметр fontWeight) ===
+async function makeTextGeometry(chars, targetTextLen, heightStart, heightEnd, textThickness, align, fontName, fontWeight) {
   if (!chars) return null;
   const fontUrl = FONTS[fontName] || FONTS.Roboto;
+  const weight = fontWeight || 700;
   let result;
   try {
     result = await Text.create({
       text: chars, font: fontUrl, size: 1, depth: 1,
-      fontVariations: { wght: 400, wdth: 100 }, curveSteps: 8
+      fontVariations: { wght: weight, wdth: 100 }, curveSteps: 8
     });
   } catch (e) {
-    addError(`three-text (${fontName}): ` + (e && e.message ? e.message : e));
+    addError(`three-text (${fontName}, wght=${weight}): ` + (e && e.message ? e.message : e));
     addError(`URL: ${fontUrl}`);
     return null;
   }
@@ -1084,10 +1390,18 @@ async function rebuild() {
   const textThickness = getTextThickness();
   const endDiameter = getEndDiameter();
   const endRadius = endDiameter / 2;
+  const ringDiameter = getRingDiameter();
   const direction = document.getElementById('direction').value;
   const coupling = getCoupling();
   const fontName = document.getElementById('font').value;
+  const fontWeight = getFontWeight();
   const mat = new THREE.MeshStandardMaterial({ color: 0x00d2ff, roughness: 0.3, side: THREE.DoubleSide });
+
+  statusEl.textContent = `Загрузка шрифта ${fontName} (wght=${fontWeight})...`;
+  await ensureFont(fontName, fontWeight);
+  if (token !== rebuildToken) return;
+
+  const firstCache = { value: null };
 
   for (let i = 0; i < rayCount; i++) {
     const g = getRayGeometry(i, rayCount, diameter);
@@ -1102,20 +1416,22 @@ async function rebuild() {
     if (i === 0) {
       const dx = g.ex - g.sx, dy = g.ey - g.sy;
       const length = Math.hypot(dx, dy);
-      if (length > 1e-6) {
-        const innerRadius = rayWidth / 2;
+      if (length > 1e-6 && ringDiameter > 0) {
+        const innerRadius = ringDiameter / 2;
         const ringCenter = new THREE.Vector3(
           g.ex + (dx / length) * innerRadius,
           g.ey + (dy / length) * innerRadius,
           0
         );
-        const ringMesh = makeRingMesh(ringCenter, rayWidth, thickness, mat);
-        ringMesh.userData.isRay = true;
-        snowflakeGroup.add(ringMesh);
+        const ringMesh = makeRingMesh(ringCenter, ringDiameter, rayWidth, thickness, mat);
+        if (ringMesh) {
+          ringMesh.userData.isRay = true;
+          snowflakeGroup.add(ringMesh);
+        }
       }
     }
 
-    const eff = getEffectiveRaySettings(i);
+    const eff = getEffectiveRaySettings(i, firstCache);
     const text = eff.text || '';
     if (!text) continue;
 
@@ -1125,7 +1441,7 @@ async function rebuild() {
     const textCenterX = off + targetTextLen / 2;
     const textGeo = await makeTextGeometry(
       text, targetTextLen, eff.heightStart, eff.heightEnd,
-      textThickness, eff.align, fontName
+      textThickness, eff.align, fontName, fontWeight
     );
     if (token !== rebuildToken) return;
     if (!textGeo) continue;
@@ -1159,7 +1475,14 @@ async function rebuild() {
     snowflakeGroup.add(polyGroup);
   }
 
-  // Важно: поиск выполняется только после сборки всех лучей, надписей и многоугольника.
+  if (getFlatBottom()) {
+    try {
+      applyFlatBottom(snowflakeGroup, thickness);
+    } catch (e) {
+      addError('Не удалось выровнять по базовой плоскости: ' + (e && e.message ? e.message : e));
+    }
+  }
+
   try {
     addBridgesForDetachedParts(
       snowflakeGroup,
@@ -1205,16 +1528,16 @@ shareBtn.addEventListener('click', async () => {
     }
   } catch (e) {
     if (e && e.name === 'AbortError') return;
-    statusEl.textContent = 'Не удалось создать ссылку для分享';
+    statusEl.textContent = 'Не удалось создать ссылку для отправки';
     addError('Не удалось поделиться настройками: ' + (e && e.message ? e.message : e));
   }
 });
 
 // === Реакция на изменения ===
 [
-  'defaultText','coupling','couplingGap','diameter','thickness','rayWidth',
-  'bridgeWidth','bridgeTargetMethod','textThickness','endDiameter','textOffset',
-  'heightStart','heightEnd','align','offsetY','screenDiagonalIn'
+  'defaultText','font','fontWeight','coupling','couplingGap','diameter','thickness','rayWidth',
+  'bridgeWidth','bridgeTargetMethod','textThickness','endDiameter','ringDiameter',
+  'textOffset','heightStart','heightEnd','align','offsetY','screenDiagonalIn'
 ].forEach(id => {
   const el = document.getElementById(id);
   if (el) {
@@ -1222,6 +1545,8 @@ shareBtn.addEventListener('click', async () => {
     el.addEventListener('change', rebuild);
   }
 });
+
+document.getElementById('flatBottom').addEventListener('change', rebuild);
 
 document.getElementById('direction').addEventListener('change', () => {
   const hs = document.getElementById('heightStart');
@@ -1238,8 +1563,6 @@ document.getElementById('rayCount').addEventListener('change', () => {
   initRaySettings(getRayCount());
   rebuild();
 });
-
-document.getElementById('font').addEventListener('change', rebuild);
 
 // === Рендер ===
 window.addEventListener('resize', () => {
@@ -1259,13 +1582,20 @@ animate();
 (async () => {
   statusEl.textContent = 'Инициализация three-text...';
   try {
+    const wasmResp = await fetch('https://cdn.jsdelivr.net/npm/harfbuzzjs@0.4.0/hb.wasm');
+    if (!wasmResp.ok) throw new Error('Не удалось загрузить hb.wasm: HTTP ' + wasmResp.status);
+    const wasmBuf = await wasmResp.arrayBuffer();
+    if (typeof Text.setHarfBuzzBuffer === 'function') {
+      Text.setHarfBuzzBuffer(wasmBuf);
+    } else {
+      Text.setHarfBuzzPath('https://cdn.jsdelivr.net/npm/harfbuzzjs@0.4.0/hb.wasm');
+    }
+
     await restoreShareSettings();
-    const probe = await Text.create({
-      text: 'A',
-      font: FONTS.Roboto,
-      size: 1
-    });
-    probe.geometry.dispose();
+
+    const currentFont = document.getElementById('font').value || 'Roboto';
+    const currentWeight = getFontWeight();
+    await ensureFont(currentFont, currentWeight);
     fontLoaded = true;
     exportBtn.disabled = false;
     initRaySettings(getRayCount());
