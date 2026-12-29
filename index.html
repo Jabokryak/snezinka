@@ -587,74 +587,119 @@ function bridgeDetachedTextParts(geo, textMesh, textGroup, raySegments, rayWidth
   }
 
   const components = new Map();
+  for (let t = 0; t < triangleCount; t++) {
+    const root = find(t);
+    if (!components.has(root)) components.set(root, { keys: new Set(), triangles: [] });
+    components.get(root).triangles.push(t);
+  }
   for (const [key, triangle] of firstTriangle) {
-    const root = find(triangle);
-    if (!components.has(root)) components.set(root, new Set());
-    components.get(root).add(key);
+    components.get(find(triangle)).keys.add(key);
   }
 
   textMesh.updateMatrix();
   textGroup.updateMatrix();
+  snowflakeGroup.updateMatrixWorld(true);
 
-  for (const keys of components.values()) {
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    const points = [];
-    for (const key of keys) {
-      const point = coordinates.get(key).clone()
-        .applyMatrix4(textMesh.matrix)
-        .applyMatrix4(textGroup.matrix);
-      points.push(point);
-      minX = Math.min(minX, point.x);
-      maxX = Math.max(maxX, point.x);
-      minY = Math.min(minY, point.y);
-      maxY = Math.max(maxY, point.y);
+  const bodyMeshes = [];
+  snowflakeGroup.traverse((object) => {
+    if (!object.isMesh || object.userData.isBridge) return;
+    let ancestor = object.parent;
+    while (ancestor && ancestor !== snowflakeGroup) {
+      if (ancestor.userData.isTextGroup) return;
+      ancestor = ancestor.parent;
     }
-    if (!points.length) continue;
+    bodyMeshes.push(object);
+  });
 
-    const objectSize = Math.max(maxX - minX, maxY - minY);
-    const actualBridgeWidth = objectSize < bridgeWidth
-      ? Math.max(0.1, objectSize - 0.1)
-      : bridgeWidth;
+  const componentData = [];
+  for (const component of components.values()) {
+    const points = [...component.keys].map((key) =>
+      coordinates.get(key).clone().applyMatrix4(textMesh.matrix).applyMatrix4(textGroup.matrix)
+    );
+    if (!points.length) continue;
+    componentData.push({ ...component, points });
+  }
+
+  const nearestSurface = (point, meshes) => {
+    let distance = Infinity;
+    let nearest = null;
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    const c = new THREE.Vector3();
+    const target = new THREE.Vector3();
+
+    for (const object of meshes) {
+      const geometry = object.geometry;
+      const position = geometry.attributes.position;
+      const index = geometry.index;
+      const count = Math.floor((index ? index.count : position.count) / 3);
+      for (let t = 0; t < count; t++) {
+        const ia = index ? index.getX(t * 3) : t * 3;
+        const ib = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+        const ic = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+        a.fromBufferAttribute(position, ia).applyMatrix4(object.matrixWorld);
+        b.fromBufferAttribute(position, ib).applyMatrix4(object.matrixWorld);
+        c.fromBufferAttribute(position, ic).applyMatrix4(object.matrixWorld);
+        new THREE.Triangle(a, b, c).closestPointToPoint(point, target);
+        const d = point.distanceTo(target);
+        if (d < distance) {
+          distance = d;
+          nearest = target.clone();
+        }
+      }
+    }
+    return { distance, point: nearest };
+  };
+
+  const tolerance = Math.max(0.1, (rayWidth + bridgeWidth) / 2);
+  const attachedComponents = [];
+
+  for (const component of componentData) {
+    let connected = false;
+    for (const point of component.points) {
+      if (nearestSurface(point, bodyMeshes).distance <= tolerance) {
+        connected = true;
+        break;
+      }
+    }
+    if (connected) attachedComponents.push(component);
+  }
+
+  for (const component of componentData) {
+    if (attachedComponents.includes(component)) continue;
 
     let bestDistance = Infinity;
     let bestPoint = null;
     let bestTarget = null;
-    snowflakeGroup.updateMatrixWorld(true);
-
-    for (const point of points) {
-      snowflakeGroup.traverse((object) => {
-        if (!object.isMesh || object === textMesh || object.userData.isBridge ||
-            object.parent?.userData.isTextGroup) return;
-
-        const geometry = object.geometry;
-        const position = geometry.attributes.position;
-        const index = geometry.index;
-        const triangleCount = Math.floor((index ? index.count : position.count) / 3);
-        const a = new THREE.Vector3();
-        const b = new THREE.Vector3();
-        const c = new THREE.Vector3();
-        const target = new THREE.Vector3();
-
-        for (let t = 0; t < triangleCount; t++) {
-          const ia = index ? index.getX(t * 3) : t * 3;
-          const ib = index ? index.getX(t * 3 + 1) : t * 3 + 1;
-          const ic = index ? index.getX(t * 3 + 2) : t * 3 + 2;
-          a.fromBufferAttribute(position, ia).applyMatrix4(object.matrixWorld);
-          b.fromBufferAttribute(position, ib).applyMatrix4(object.matrixWorld);
-          c.fromBufferAttribute(position, ic).applyMatrix4(object.matrixWorld);
+    for (const point of component.points) {
+      for (const targetComponent of attachedComponents) {
+        for (const triangle of targetComponent.triangles) {
+          const ia = index ? index.getX(triangle * 3) : triangle * 3;
+          const ib = index ? index.getX(triangle * 3 + 1) : triangle * 3 + 1;
+          const ic = index ? index.getX(triangle * 3 + 2) : triangle * 3 + 2;
+          const a = coordinates.get(`${Math.round(position.getX(ia) * 10000)},${Math.round(position.getY(ia) * 10000)},${Math.round(position.getZ(ia) * 10000)}`).clone().applyMatrix4(textMesh.matrix).applyMatrix4(textGroup.matrix);
+          const b = coordinates.get(`${Math.round(position.getX(ib) * 10000)},${Math.round(position.getY(ib) * 10000)},${Math.round(position.getZ(ib) * 10000)}`).clone().applyMatrix4(textMesh.matrix).applyMatrix4(textGroup.matrix);
+          const c = coordinates.get(`${Math.round(position.getX(ic) * 10000)},${Math.round(position.getY(ic) * 10000)},${Math.round(position.getZ(ic) * 10000)}`).clone().applyMatrix4(textMesh.matrix).applyMatrix4(textGroup.matrix);
+          const target = new THREE.Vector3();
           new THREE.Triangle(a, b, c).closestPointToPoint(point, target);
           const distance = point.distanceTo(target);
-
           if (distance < bestDistance) {
             bestDistance = distance;
             bestPoint = point;
             bestTarget = target.clone();
           }
         }
-      });
+      }
     }
 
-    if (!bestPoint || bestDistance < 1e-6) continue;
+    if (!bestPoint || !bestTarget || bestDistance < 1e-6) continue;
+    const objectSize = Math.max(
+      Math.max(...component.points.map((p) => p.x)) - Math.min(...component.points.map((p) => p.x)),
+      Math.max(...component.points.map((p) => p.y)) - Math.min(...component.points.map((p) => p.y))
+    );
+    const actualBridgeWidth = objectSize < bridgeWidth
+      ? Math.max(0.1, objectSize - 0.1)
+      : bridgeWidth;
     const source = bestPoint.clone();
     source.z = 0;
     const bridgeChildStart = snowflakeGroup.children.length;
